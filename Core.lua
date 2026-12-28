@@ -105,8 +105,8 @@ end
 -- Start-up and events
 ---------------------------------------------------------------------------
 local DEFAULTS = {
-	arrow = true, model = true, arrowText = true, task = true, hints = true, travel = true, arrowScale = 1,
-	progress = true, progressScale = 1, mapPins = true, routeLine = false, minimap = { hide = false }, sayDone = true, scale = 1,
+	arrow = true, model = true, arrowText = true, task = true, hints = true, travel = true, questItem = true, nearby = true, arrowScale = 1, listScale = 1, listRows = 6, listFolded = false,
+	progress = true, mapPins = true, routeLine = false, minimap = { hide = false }, sayDone = true, scale = 1,
 	kinds = { quest = true, explore = true, flight = true, look = true, recipe = true, special = true, reputation = true, achievement = true, title = true, other = true },
 }
 local function Defaults(target, source)
@@ -199,10 +199,13 @@ events:SetScript("OnEvent", function(_, event, arg)
 			kinds.reputation, kinds.achievement, kinds.title = false, false, false
 		end
 		-- (one size for everything before)
-		ns.db.arrowScale, ns.db.progressScale = ns.db.arrowScale or ns.db.scale, ns.db.progressScale or ns.db.scale
+		ns.db.arrowScale = ns.db.arrowScale or ns.db.scale
 		Defaults(ns.db, DEFAULTS)
 		ns.db.again, ns.db.mapLine, ns.char.own, ns.char.onlyNew = nil, nil, nil, nil -- (choices of test versions)
 		ns.char.hidden = ns.char.hidden or {}
+		ns.char.side, ns.db.lookAhead = nil, nil -- (from test versions)
+		if ns.char.tour then ns.char.tour.done = nil end
+		ns.db.progressScale, ns.db.progressPoint = nil, nil -- (the bar is part of the steps now)
 		ns.db.sides = ns.db.sides or {} -- [NPC] = "Alliance" or "Horde", as seen in the game
 		local ok, hooked = pcall(HookATT)
 		if not ok then ns.Fail("att", tostring(hooked))
@@ -227,7 +230,7 @@ end)
 -- Options: a page of the game's own, under Options > AddOns. Every choice works at once.
 ---------------------------------------------------------------------------
 function ns.ResetPlaces()
-	ns.db.windowPoint, ns.db.arrowPoint, ns.db.progressPoint = nil, nil, nil
+	ns.db.windowPoint, ns.db.arrowPoint, ns.db.listPoint = nil, nil, nil
 	ns.Fire("SCALE")
 end
 -- key (or "head", "size", "button"), name, what it does, and the choice it depends on
@@ -235,14 +238,17 @@ local OPTIONS = {
 	{ "head", "Arrow" },
 	{ "arrow", "Show the arrow", "The arrow on your screen that leads you to the next step." },
 	{ "model", "Show who to look for", "A picture of the creature or person next to the arrow.", "arrow" },
-	{ "arrowText", "Say what to do there", "Below the arrow: which quest to pick up, what to buy, what drops it.", "arrow" },
-	{ "task", "Say what a quest will ask of you", "Also shows what comes after picking up the quest. Needs Questie.", "arrowText" },
-	{ "hints", "Show hints from ALL THE THINGS", "What ATT adds about how to find or do something, when it has a hint.", "arrowText" },
+	{ "questItem", "Show the item a quest needs", "Next to the arrow, one click to use it. The game doesn't let addons change such a button in combat, so it follows when the fight is over.", "arrow" },
 	{ "travel", "Lead to flights, boats and zeppelins", "When a step is far away, the arrow first leads you to the quickest ride. Off: always straight to the step.", "arrow" },
-	{ "size", "Size of the arrow", "The arrow and the text below it.", "arrow", "arrowScale" },
-	{ "head", "Progress bar" },
-	{ "progress", "Show the progress bar", "A small bar on your screen with how far you are in this zone. Click the bar itself to choose what to work on." },
-	{ "size", "Size of the progress bar", "The bar and the text around it.", "progress", "progressScale" },
+	{ "size", "Size of the arrow", "The arrow and what belongs to it.", "arrow", "arrowScale" },
+	{ "head", "Steps" },
+	{ "nearby", "Show the steps", "How far the zone is, every step to scroll through, and above it in boxes what you can do now. Drag it to where you want it. Off: the arrow says what to do." },
+	{ "progress", "Show the progress bar", "How far you are in this zone. Click it to choose what to work on.", "nearby" },
+	{ "count", "How many steps", "How many you see at once. Scroll for the rest.", "nearby", "listRows" },
+	{ "size", "Size of the steps", "The boxes and the steps below them.", "nearby", "listScale" },
+	{ "arrowText", "Show the details", "Which quest to pick up, what to buy, what is still missing. In the boxes, or below the arrow when the steps are hidden." },
+	{ "task", "Say what a quest will ask of you", "For your step: also shows what comes after picking up the quest. Needs Questie.", "arrowText" },
+	{ "hints", "Show hints from ALL THE THINGS", "For your step: what ATT adds about how to find or do something, when it has a hint.", "arrowText" },
 	{ "head", "Maps" },
 	{ "mapPins", "Show steps on the world map", "Every step of \"What's next\". Click one to be guided there." },
 	{ "routeLine", "Draw the route on the world map", "A gold line from step to step. Only while you follow a route: start one with \"Guide me through this zone\" in the window.", "mapPins" },
@@ -250,7 +256,7 @@ local OPTIONS = {
 	{ "head", "Window and messages" },
 	{ "sayDone", "Say when something is done", "A short message above the arrow that fades by itself." },
 	{ "size", "Size of the window", "The Compass window itself.", nil, "scale" },
-	{ "button", "Moved something out of sight?", "Put everything back", "Puts the window, the arrow and the progress bar back where they started." },
+	{ "button", "Moved something out of sight?", "Put everything back", "Puts the window, the arrow and the steps back where they started." },
 }
 local function Get(key)
 	if key == "minimap" then return not ns.db.minimap.hide end
@@ -258,7 +264,7 @@ local function Get(key)
 end
 local shownAs, category = {}, nil -- what the page last knew: some choices also change elsewhere
 local NEEDS = {}
-for _, option in ipairs(OPTIONS) do NEEDS[option[1]] = option[1] ~= "size" and option[1] ~= "button" and option[4] or nil end
+for _, option in ipairs(OPTIONS) do NEEDS[option[1]] = option[1] ~= "size" and option[1] ~= "count" and option[1] ~= "button" and option[4] or nil end
 -- On, and so is everything it depends on
 local Works
 function Works(key) return Get(key) and (not NEEDS[key] or Works(NEEDS[key])) end
@@ -292,6 +298,16 @@ local function BuildOptions()
 				local steps = Settings.CreateSliderOptions(60, 160, 5)
 				steps:SetLabelFormatter(MinimalSliderWithSteppersMixin.Label.Right, function(value) return math.floor(value + 0.5) .. "%" end)
 				row = Settings.CreateSlider(page, setting, steps, tip)
+			elseif key == "count" then
+				local setting = Settings.RegisterProxySetting(page, "ATTCompass_" .. size, Settings.VarType.Number, name, DEFAULTS[size],
+					function() return ns.db[size] end,
+					function(value)
+						ns.db[size] = math.floor(value + 0.5)
+						ns.Fire("SCALE")
+					end)
+				local steps = Settings.CreateSliderOptions(3, 15, 1)
+				steps:SetLabelFormatter(MinimalSliderWithSteppersMixin.Label.Right, function(value) return tostring(math.floor(value + 0.5)) end)
+				row = Settings.CreateSlider(page, setting, steps, tip)
 			else
 				shownAs[key] = Get(key)
 				local setting = Settings.RegisterProxySetting(page, "ATTCompass_" .. key, Settings.VarType.Boolean, name, DEFAULTS[key] ~= false,
@@ -309,9 +325,9 @@ ns.On("LOADED", function()
 	local ok, message = pcall(BuildOptions)
 	if not ok then ns.lastError = "options: " .. tostring(message) end
 end)
--- The arrow and the bar can also be hidden with their own cross: the page has to show that too
+-- The arrow and the steps can also be hidden with a right-click: the page has to show that too
 ns.On("TARGET", function()
-	for _, key in ipairs({ "arrow", "progress" }) do
+	for _, key in ipairs({ "arrow", "nearby", "progress" }) do
 		if category and shownAs[key] ~= Get(key) then
 			shownAs[key] = Get(key)
 			pcall(Settings.NotifyUpdate, "ATTCompass_" .. key)
@@ -338,13 +354,13 @@ SlashCmdList.ATTCOMPASS = function(message)
 		ns.db.arrow = not ns.db.arrow
 		ns.Fire("TARGET")
 		ns.Print(ns.db.arrow and "Arrow shown." or "Arrow hidden.")
-	elseif command == "progress" then
-		ns.db.progress = not ns.db.progress
+	elseif command == "steps" or command == "progress" then
+		ns.db.nearby = not ns.db.nearby
 		ns.Fire("TARGET")
-		ns.Print(ns.db.progress and "Progress bar shown." or "Progress bar hidden.")
+		ns.Print(ns.db.nearby and "Steps shown." or "Steps hidden.")
 	elseif command == "scale" and tonumber(value) then
 		local scale = math.max(0.6, math.min(1.6, tonumber(value)))
-		ns.db.scale, ns.db.arrowScale, ns.db.progressScale = scale, scale, scale
+		ns.db.scale, ns.db.arrowScale, ns.db.listScale = scale, scale, scale
 		ns.Fire("SCALE")
 	elseif command == "options" or command == "config" then
 		ns.OpenOptions()
@@ -375,7 +391,7 @@ SlashCmdList.ATTCOMPASS = function(message)
 			stop and stop.point and table.concat(stop.point, " ") or "none", stop and stop.distance and ns.Theme.Yards(stop.distance) or "none",
 			me and "known" or "unknown", ns.Num(GetPlayerFacing and GetPlayerFacing()) and "known" or "unknown"))
 	elseif command == "help" then
-		ns.Print("/compass - open the window; /compass options - all options; /compass route - start or stop the route through this zone; /compass stop - stop guiding; /compass unhide - bring back everything you hid; /compass arrow - show or hide the arrow; /compass progress - show or hide the progress bar; /compass scale 1.1 - resize; /compass reset - undo hidden steps and moved windows; /compass debug - show errors")
+		ns.Print("/compass - open the window; /compass options - all options; /compass route - start or stop the route through this zone; /compass stop - stop guiding; /compass unhide - bring back everything you hid; /compass arrow - show or hide the arrow; /compass steps - show or hide the steps; /compass scale 1.1 - resize; /compass reset - undo hidden steps and moved windows; /compass debug - show errors")
 	else
 		ATTCompass_Toggle()
 	end

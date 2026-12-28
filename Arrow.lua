@@ -5,20 +5,23 @@ local C = T.color
 local A = {}
 ns.Arrow = A
 
-local ARRIVED = 12 -- yards
+local ARRIVED, AROUND = 12, 80 -- yards
 local hud, point, nextLook
 local atan2 = math.atan2
 
--- The game's own map arrow, or a sign when there is no direction to give
+-- Our own arrow, the one picture that isn't the game's, or a sign when there is no direction to give
 local ART = {
-	Arrow = { "UI-WorldMapArrow", "Interface\\Minimap\\MinimapArrow", 46 },
-	Pin = { "Waypoint-MapPin-Tracked", "Interface\\Minimap\\Ping\\ping5", 40 },
-	Here = { "common-icon-checkmark", "Interface\\RaidFrame\\ReadyCheck-Ready", 34 },
+	Arrow = { nil, "Interface\\AddOns\\ATTCompass\\arrow.tga", 64 },
+	Pin = { "Waypoint-MapPin-Untracked", "Interface\\Minimap\\Ping\\ping5", 54 },
+	-- (a place, not a tick: being there is not the same as being done)
+	Here = { "Waypoint-MapPin-Tracked", "Interface\\Minimap\\Ping\\ping5", 58 },
 }
 local shown
 local function Show(name, turn)
 	if shown ~= name then
 		shown = name
+		-- (a map sign is cut from a larger picture: back to the whole of it first)
+		hud.icon:SetTexCoord(0, 1, 0, 1)
 		T.Art(hud.icon, ART[name][1], ART[name][2])
 		hud.icon:SetSize(ART[name][3], ART[name][3])
 	end
@@ -54,6 +57,54 @@ local function Ride(me)
 end
 local SIDES = { "north", "north-west", "west", "south-west", "south", "south-east", "east", "north-east" }
 
+-- Somebody who walks around: first to the closest part of the way they walk, then along it, to the end and back, until
+-- you have found them. Returns where to go, and whether you are on their way.
+local SMALL, AHEAD, LOST, SEEN = 40, 25, 55, 20 -- yards, yards, yards, seconds
+local AMBLES = "Walks around here"
+local walk
+local function Away(spot, me) return math.sqrt((spot[2] - me[2]) ^ 2 + (spot[3] - me[3]) ^ 2) end
+local function Closest(paths, me)
+	local best, least, at
+	for _, path in ipairs(paths) do
+		for index, spot in ipairs(path) do
+			local distance = spot[1] == me[1] and Away(spot, me)
+			if distance and (not least or distance < least) then best, least, at = path, distance, index end
+		end
+	end
+	return best, at, least
+end
+function A.Follow(stop, me)
+	local paths = me and E.Walks(stop)
+	if not paths then walk = nil return nil end
+	local id = stop.lead.whoID
+	if not walk or walk.id ~= id then walk = { id = id } end
+	if E.Sees(id) then walk.seen = GetTime() end
+	if walk.seen and GetTime() - walk.seen < SEEN then return nil, true, true end
+	local path = walk.path
+	if not path or path[walk.goal][1] ~= me[1] or Away(path[walk.goal], me) > LOST then
+		local best, at, distance = Closest(paths, me)
+		if not best then return nil end
+		if distance > ARRIVED then return best[at], false end
+		-- the short end first. Walking away from where the arrow points? Then that way it is
+		if path == best then walk.way = -walk.way
+		else walk.way = not best.loop and at <= #best / 2 and -1 or 1 end
+		walk.path, walk.goal, path = best, at, best
+	end
+	if path.length < SMALL then return nil, true end
+	-- a spot a little ahead, and the next one as soon as you are close: a way that doubles back can't confuse it
+	for _ = 1, #path do
+		if Away(path[walk.goal], me) >= AHEAD then break end
+		local following = walk.goal + walk.way
+		if path.loop then following = (following - 1) % #path + 1
+		elseif not path[following] then
+			walk.way = -walk.way
+			following = walk.goal + walk.way
+		end
+		walk.goal = following
+	end
+	return path[walk.goal], true
+end
+
 function A.Tick()
 	local stop = E.target
 	if not stop then return end
@@ -68,6 +119,8 @@ function A.Tick()
 	local facing = Facing(me)
 	-- far away: first to the flight master, boat or zeppelin
 	local to, words, near = point and E.World(point), place and T.Hex(C.faint) .. place .. "|r", ARRIVED
+	-- (the list already says what and where)
+	if ns.db.nearby and E.here and place == E.here.place.name then words = "" end
 	local ride = ns.db.travel and me and to and Ride(me)
 	if ride then
 		to, words, near = ride.from.world, E.RideText(ride), 25
@@ -85,17 +138,33 @@ function A.Tick()
 		else hud.sub:SetText("Position unknown") end
 		return
 	end
-	if distance <= ARRIVED then
+	-- (nobody recorded where: the place the quest came from)
+	if stop.lead.around then
+		if not ride then words = "from where you took it" end
+		if distance <= AROUND then
+			Show("Here")
+			hud.sub:SetText("Around here, see your quest log")
+			return
+		end
+	end
+	local spot, walking, found
+	if not ride then spot, walking, found = A.Follow(stop, me) end
+	if spot then
+		to = spot
+		distance = math.sqrt((to[2] - me[2]) ^ 2 + (to[3] - me[3]) ^ 2)
+	elseif walking then distance = 0 end
+	if distance <= ARRIVED and not spot then
 		Show("Here")
-		hud.sub:SetText(T.Hex(C.green) .. "You're here|r")
+		hud.sub:SetText(walking and not found and AMBLES or T.Hex(C.green) .. "You're here|r")
 		return
 	end
 	local away = T.Yards(distance)
-	hud.sub:SetText(away .. "  " .. words)
+	if words ~= "" then words = "  " .. words end
+	hud.sub:SetText(walking and AMBLES or away .. words)
 	local north, west = to[2] - me[2], to[3] - me[3]
 	if not facing then
 		Show("Pin")
-		hud.sub:SetText(T.Yards(distance) .. " to the " .. SIDES[math.floor(atan2(west, north) / (math.pi / 4) + 0.5) % 8 + 1])
+		hud.sub:SetText((walking and AMBLES .. "," or away) .. " to the " .. SIDES[math.floor(atan2(west, north) / (math.pi / 4) + 0.5) % 8 + 1])
 		return
 	end
 	-- both angles grow counter-clockwise from north, and so does a texture's rotation
@@ -103,7 +172,7 @@ function A.Tick()
 	local off = math.abs((turn + math.pi) % (2 * math.pi) - math.pi) / math.pi
 	Show("Arrow", turn)
 	-- the distance turns green when you're on course
-	if off < 0.1 then hud.sub:SetText(T.Hex(C.green) .. away .. "|r  " .. words) end
+	if off < 0.1 and not walking then hud.sub:SetText(T.Hex(C.green) .. away .. "|r" .. words) end
 end
 
 -- What the title leaves unsaid: "Pick up: Cutting Teeth", "Recipe: Elixir of Wisdom  12s", "Bear Paw: 3/10"
@@ -131,51 +200,524 @@ local function Portrait(stop)
 	hud.model:ClearModel()
 	if not pcall(hud.model.SetCreature, hud.model, creature) then hud.model:Hide() end
 end
+
+-- The item a quest needs. The game protects such a button: in combat it can't be moved, changed or hidden, and neither
+-- can anything it is attached to. So it only lies on the same spot as the arrow, and catches up after a fight.
+local item, itemLate
+local function Charges()
+	if not (item and item:IsShown() and item.quest) then return end
+	local index = E.LogIndex(item.quest)
+	if not (index and index > 0) then return end
+	local ok, _, _, charges = pcall(GetQuestLogSpecialItemInfo, index)
+	charges = ok and ns.Num(charges)
+	item.count:SetText(charges and charges > 1 and tostring(charges) or "")
+	if not GetQuestLogSpecialItemCooldown then return end
+	local fine, start, duration = pcall(GetQuestLogSpecialItemCooldown, index)
+	start, duration = fine and ns.Num(start), fine and ns.Num(duration)
+	if start and duration then item.cooldown:SetCooldown(start, duration) end
+end
+local function MakeItem()
+	item = CreateFrame("Button", nil, UIParent, "SecureActionButtonTemplate")
+	item:SetSize(36, 36)
+	item:SetFrameStrata("MEDIUM")
+	item:SetFrameLevel(50)
+	item:RegisterForClicks("AnyUp", "AnyDown")
+	item:SetAttribute("type", "item")
+	item.edge = item:CreateTexture(nil, "BACKGROUND")
+	item.edge:SetColorTexture(C.bronze[1], C.bronze[2], C.bronze[3], 1)
+	item.edge:SetPoint("TOPLEFT", -1, 1)
+	item.edge:SetPoint("BOTTOMRIGHT", 1, -1)
+	item.icon = item:CreateTexture(nil, "ARTWORK")
+	item.icon:SetAllPoints()
+	item.hover = item:CreateTexture(nil, "HIGHLIGHT")
+	item.hover:SetAllPoints()
+	item.hover:SetColorTexture(1, 1, 1, 0.2)
+	item.cooldown = CreateFrame("Cooldown", nil, item, "CooldownFrameTemplate")
+	item.cooldown:SetAllPoints()
+	item.count = item:CreateFontString(nil, "OVERLAY", "NumberFontNormalSmall")
+	item.count:SetPoint("BOTTOMRIGHT", -2, 2)
+	item:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+		if self.item then GameTooltip:SetHyperlink("item:" .. self.item) end
+		GameTooltip:Show()
+	end)
+	item:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	item:Hide()
+	A.item = item
+end
+function A.PlaceItem()
+	if InCombatLockdown() then itemLate = true return end
+	itemLate = false
+	local stop = hud:IsShown() and not A.dragging and ns.db.questItem and E.target
+	local what = stop and E.QuestItem(stop)
+	local x, top = hud:GetCenter(), hud:GetTop()
+	if what and x and top then
+		if not item then MakeItem() end
+		if item.item ~= what.id then item:SetAttribute("item", "item:" .. what.id) end
+		item.item, item.quest = what.id, what.quest
+		item.icon:SetTexture(what.icon)
+		-- (the same scale and parent as the arrow, so the same numbers)
+		item:SetScale(ns.db.arrowScale)
+		item:ClearAllPoints()
+		item:SetPoint("CENTER", UIParent, "BOTTOMLEFT", x + 66, top - 34)
+		item:Show()
+		Charges()
+	elseif item then
+		item:Hide()
+	end
+end
+local events = CreateFrame("Frame")
+for _, event in ipairs({ "PLAYER_REGEN_ENABLED", "BAG_UPDATE_COOLDOWN", "BAG_UPDATE_DELAYED", "UI_SCALE_CHANGED", "DISPLAY_SIZE_CHANGED" }) do pcall(events.RegisterEvent, events, event) end
+events:SetScript("OnEvent", function(_, event)
+	if not (hud and ns.ready) then return end
+	if event == "BAG_UPDATE_COOLDOWN" then Charges()
+	elseif event ~= "PLAYER_REGEN_ENABLED" or itemLate then A.PlaceItem() end
+end)
+
+---------------------------------------------------------------------------
+-- The steps: a bar with the zone and how far it is, under it every step of the route to scroll through, and on top of it a box for each
+-- thing you can do now: your step in full, then what you can take along where you are. The boxes grow upwards, so the
+-- bar and the steps stay where you put them. The arrow is on its own and only points.
+---------------------------------------------------------------------------
+local NEAR = 3
+local WIDE, EDGE, BAR, PROGRESS, ROW, GAP = 330, 8, 26, 22, 24, 3
+local list
+local function Lines(parts)
+	local text = {}
+	for _, part in ipairs(parts) do
+		text[#text + 1] = (part.label and T.Hex(C.dim) .. part.label .. "|r" or "") .. part.text .. (part.from and T.Hex(C.dim) .. " (" .. part.from .. ")|r" or "")
+	end
+	return table.concat(text, "\n")
+end
+-- Your step: a quest you are on objective by objective, then everything else there is to say about it
+local function StepText(stop)
+	if stop.lead.status ~= "active" or not ns.db.arrowText then return GoodsText(stop) end
+	local parts, said, known = E.HereLines(stop, true), {}, false
+	for _, part in ipairs(parts) do said[part.text], known = true, known or part.from ~= nil end
+	local text = { #parts > 0 and Lines(parts) or nil }
+	for _, line in ipairs(E.Lines(stop)) do
+		if not said[line.text] and not (known and line.text:find("^Look for ")) then
+			text[#text + 1] = T.Hex(C.dim) .. (line.label or "") .. (line.dim and line.text .. "|r" or "|r" .. line.text)
+		end
+	end
+	return table.concat(text, "\n")
+end
+-- Each kind of step has its own word, color and sign, so a rare to kill never looks like a quest or a shop.
+-- word, color, the game's sign for it (and the older texture when this client doesn't have that), grey
+local GOSSIP = "Interface\\GossipFrame\\"
+local TASK = {
+	quest = { "New quest", C.accent, "QuestNormal", GOSSIP .. "AvailableQuestIcon" },
+	active = { "In progress", C.dim, "QuestTurnin", GOSSIP .. "ActiveQuestIcon", true },
+	turnin = { "Turn in", C.green, "QuestTurnin", GOSSIP .. "ActiveQuestIcon" },
+	rare = { "Kill rare", C.orange, "VignetteKill", GOSSIP .. "BattleMasterGossipIcon" },
+	kill = { "Kill", C.red, nil, GOSSIP .. "BattleMasterGossipIcon" },
+	buy = { "Buy from", C.blue, nil, GOSSIP .. "VendorGossipIcon" },
+	learn = { "Learn from", C.blue, nil, GOSSIP .. "TrainerGossipIcon" },
+	flight = { "Flight path", C.blue, nil, GOSSIP .. "TaxiGossipIcon" },
+	explore = { "Explore", C.blue, nil, "Interface\\Icons\\INV_Misc_Map_01" },
+	open = { "Open", C.blue, "VignetteLoot", "Interface\\Icons\\INV_Box_01" },
+	find = { "Find", C.blue, nil, "Interface\\Icons\\INV_Misc_Bag_08" },
+}
+local function PaintTask(icon, text, stop)
+	local kind, name = E.Task(stop)
+	local task = TASK[kind]
+	icon:SetTexCoord(0, 1, 0, 1)
+	icon:SetDesaturated(task and task[5] or false)
+	if task then T.Art(icon, task[3], task[4]) else ns.Window.Icon(icon, stop.lead) end
+	text:SetText((task and T.Hex(task[2]) .. task[1] .. "|r  " or "") .. name)
+end
+-- The rewards as their own icons, so you see at a glance what it is for
+local ICONS = 3
+local function RewardIcons(stop, size)
+	local rewards, icons = E.Rewards(stop), {}
+	-- never "+1": then there is room for that one too
+	local count = #rewards <= ICONS and #rewards or ICONS - 1
+	for i = 1, count do icons[i] = T.Inline(E.Icon(rewards[i].o), size) end
+	return table.concat(icons, " ") .. (#rewards > count and " +" .. #rewards - count or "")
+end
+local function PaintStep(row, entry)
+	local stop = entry.stop
+	local now = E.IsTarget(stop)
+	row.fill:SetShown(now)
+	PaintTask(row.icon, row.title, stop)
+	T.Paint(row.title, now and C.accent or C.text)
+	row.right:SetText(entry.number and tostring(entry.number) or T.Yards(stop.distance))
+	row.reward:SetPoint("RIGHT", entry.number and -26 or -46, 0)
+	row.reward:SetText(RewardIcons(stop, 16))
+end
+-- How far the zone is, in the bar
+local function PaintProgress()
+	local tour = E.Tour()
+	-- (on a route through another zone: of that zone, if it is known)
+	local report = not tour and E.here or tour and (tour.id == E.here.place.id and E.here or E.reports[tour.id])
+	list.progress:SetShown(ns.db.progress and report ~= nil)
+	list.progress.report = report
+	if not list.progress:IsShown() then return 0 end
+	list.progress.bar:Set(report, ", " .. E.GoalName())
+	if report.total == 0 then list.progress.bar.text:SetText("Nothing to collect here") end
+	return PROGRESS
+end
+local function PaintSteps()
+	local steps, at = E.Upcoming()
+	local data, tour = {}, E.Tour()
+	-- (without a route there is no order: then how far it is)
+	for i, stop in ipairs(steps) do data[i] = { stop = stop, number = tour and i or nil } end
+	list.name:SetText(tour and tour.name or E.here.place.name)
+	list.left:SetText(tour and not E.tourStops and "" or #steps == 0 and "Nothing to do now" or #steps == 1 and "1 step" or #steps .. " steps")
+	local top = BAR + PaintProgress()
+	local rows = ns.db.listFolded and 0 or math.min(#data, ns.db.listRows)
+	list.steps:SetShown(rows > 0)
+	list.fold:SetShown(#data > 0)
+	list.fold.icon:SetTexture(ns.db.listFolded and "Interface\\Buttons\\UI-PlusButton-Up" or "Interface\\Buttons\\UI-MinusButton-Up")
+	list:SetHeight(top + (rows > 0 and rows * ROW + 8 or 0))
+	local number = at > 0 and tour and at or nil
+	if rows == 0 then list.at = nil return number end
+	list.steps:SetPoint("TOPLEFT", 4, -top - 2)
+	list.steps:SetHeight(rows * ROW)
+	list.steps:Set(data, true)
+	-- your step on top; but never away from under the mouse
+	local spot = at > 0 and E.target.key or ""
+	if list.at ~= spot and not list.steps:IsMouseOver() then
+		list.at = spot
+		-- (without it the list still works, it only stays where it was)
+		pcall(list.steps.ScrollToElementDataIndex, list.steps, math.max(1, at), ScrollBoxConstants.AlignBegin, 0, ScrollBoxConstants.NoScrollInterpolation)
+	end
+	return number
+end
+local function WithReward(stop, text)
+	local reward = ns.db.arrowText and E.Reward(stop)
+	if not reward then return text end
+	return RewardIcons(stop, 16) .. "  " .. T.Hex(C.text) .. reward .. "|r" .. (text ~= "" and "\n" .. text or "")
+end
+local function Fill(box, stop, text, number)
+	text = WithReward(stop, text)
+	box.stop = stop
+	PaintTask(box.icon, box.text, stop)
+	box.lines:SetText(text)
+	box.lines:SetShown(text ~= "")
+	if box.number then box.number:SetText(number and "Step " .. number or "") end
+	local tall = math.max(14, box.text:GetStringHeight() or 0)
+	box.lines:SetPoint("TOPLEFT", box.inset, -EDGE - tall - 3)
+	if text ~= "" then tall = tall + 3 + (box.lines:GetStringHeight() or 0) end
+	box:SetHeight(math.max(tall, box.icon:GetHeight()) + 2 * EDGE)
+	box:Show()
+end
+local number
+local function PaintBoxes()
+	local stop, near = E.target, {}
+	if stop and ns.db.arrow then Fill(list.main, stop, StepText(stop), number)
+	else list.main.stop = nil list.main:Hide() end
+	for _, other in ipairs(E.Nearby()) do if not stop or other.key ~= stop.key then near[#near + 1] = other end end
+	-- never "and 1 more": then there is room for that one too
+	local count = #near <= NEAR + 1 and #near or NEAR
+	for i, box in ipairs(list.near) do
+		if i <= count then Fill(box, near[i], ns.db.arrowText and Lines(E.HereLines(near[i])) or "")
+		else box.stop = nil box:Hide() end
+	end
+	list.more:SetShown(#near > count)
+	list.more.text:SetText("and " .. (#near - count) .. " more here")
+	-- from the bar up
+	local y = GAP
+	for i = #list.boxes, 1, -1 do
+		local box = list.boxes[i]
+		if box:IsShown() then
+			box:SetPoint("BOTTOMLEFT", list, "TOPLEFT", 0, y)
+			y = y + box:GetHeight() + GAP
+		end
+	end
+	list:SetClampRectInsets(0, 0, y, 0)
+end
+local function PaintList()
+	list:SetShown(ns.db.nearby and ns.ready and E.here ~= nil)
+	if not list:IsShown() then return end
+	number = PaintSteps()
+	PaintBoxes()
+end
+local function ShowList(shown)
+	ns.db.nearby = shown
+	ns.Fire("TARGET")
+end
+-- It hangs from the top left corner of its bar
+local function PlaceList()
+	if ns.db.listPoint then return T.Scale(list, "listPoint", ns.db.listScale, "TOPLEFT", 0, 0) end
+	list.scaledTo = ns.db.listScale
+	list:SetScale(ns.db.listScale)
+	list:ClearAllPoints()
+	list:SetPoint("TOPLEFT", UIParent, "LEFT", 30, 0)
+end
+ns.On("SCALE", function()
+	if not list then return end
+	PlaceList()
+	if list:IsShown() then PaintList() end
+end)
+
+-- Everything you can do with a step: the game's own menu, nothing on screen until you ask for it
+local function Menu(owner, stop, fromList)
+	GameTooltip:Hide()
+	local spot = stop and E.Nearest(stop.points, E.PlayerWorld())
+	if not (MenuUtil and MenuUtil.CreateContextMenu) then
+		if fromList then ShowList(false) elseif spot then ns.Map.Open(spot, E.Instruction(stop), E.Summary(stop)) end
+		return
+	end
+	MenuUtil.CreateContextMenu(owner, function(_, root)
+		root:CreateTitle(stop and E.Instruction(stop) or "Steps")
+		if stop then
+			if not E.IsTarget(stop) then root:CreateButton("Go here now", function() E.SetTarget(stop) end) end
+			root:CreateButton("Skip this step", function() E.Skip(stop) end)
+		end
+		local skipped = E.LastSkipped()
+		if skipped then root:CreateButton("Back to skipped: " .. E.Instruction(skipped), E.UndoSkip) end
+		if spot then root:CreateButton("Show on the map", function() ns.Map.Open(spot, E.Instruction(stop), E.Summary(stop)) end) end
+		root:CreateDivider()
+		if fromList then
+			root:CreateButton("Hide the steps", function() ShowList(false) end)
+			if ns.HasOptions() then root:CreateButton("Options...", ns.OpenOptions) end
+		else
+			if not ns.db.nearby then root:CreateButton("Show the steps", function() ShowList(true) end) end
+			root:CreateButton("Hide the arrow", function()
+				E.StopGuiding()
+				ns.Window.Refresh(true)
+			end)
+		end
+	end)
+end
+function A.Menu() Menu(hud, E.target) end
+local function Details()
+	ns.Window.Show("next")
+	ns.Window.SelectTarget()
+end
+
 function A.Update()
 	if not hud then return end
 	point, nextLook, nextPlan = nil, nil, nil
+	E.waiting = false
 	local stop = E.target
 	-- (without a step there is nothing to point at: the window says so)
-	if not (ns.db.arrow and ns.ready and E.here and stop) then hud:Hide() return end
+	if not (ns.db.arrow and ns.ready and E.here and stop) then 
+		hud:Hide()
+		PaintList()
+		A.PlaceItem()
+		if E.waiting then ns.Debounce("arrownames", 0.7, A.Update) end
+		return
+	end
 	hud:Show()
-	E.waiting = false
+	-- with the steps on screen the arrow only points. Without them it also says what to do
+	local alone = ns.db.nearby
 	hud.title:SetText(E.Instruction(stop))
-	Portrait(stop)
-	local goods = GoodsText(stop)
+	hud.title:SetShown(not alone)
+	hud.sub:SetPoint("TOPLEFT", 4, alone and -70 or -93)
+	hud.sub:SetPoint("TOPRIGHT", -4, alone and -70 or -93)
+	local goods = alone and "" or WithReward(stop, GoodsText(stop))
 	hud.goods:SetText(goods)
-	hud.stretch(goods ~= "" and (hud.goods:GetStringHeight() or 0) + 4 or 0)
+	hud.stretch(alone and -22 or goods ~= "" and (hud.goods:GetStringHeight() or 0) + 8 or 0)
+	-- (the frame keeps its size, so the arrow stays put; what is empty lets the mouse through and may leave the screen)
+	local side, under = alone and 80 or 0, alone and 22 or 0
+	hud:SetHitRectInsets(side, side, 0, under)
+	hud:SetClampRectInsets(side, -side, 0, under)
+	Portrait(stop)
+	PaintList()
 	A.Tick()
+	A.PlaceItem()
 	if E.waiting then ns.Debounce("arrownames", 0.7, A.Update) end
+end
+ns.On("UPDATED", function() if list then PaintList() end end)
+-- Walking changes what is close. (never under the mouse)
+ns.On("MOVED", function()
+	if not (list and list:IsShown()) or A.dragging or list:IsMouseOver() then return end
+	for _, box in ipairs(list.boxes) do if box:IsShown() and box:IsMouseOver() then return end end
+	-- (a route keeps its order while you walk)
+	if not E.Tour() then number = PaintSteps() end
+	PaintBoxes()
+end)
+
+function A.MakeList()
+	list = CreateFrame("Frame", nil, UIParent)
+	list:SetSize(WIDE, BAR)
+	list:SetFrameStrata("MEDIUM")
+	list:Hide()
+	T.Box(list)
+	T.Movable(list, list, "listPoint")
+	local function Drag() A.dragging = true list:StartMoving() end
+	local function Drop()
+		A.dragging = false
+		list:StopMovingOrSizing()
+		local left, top = list:GetLeft(), list:GetTop()
+		if left and top then ns.db.listPoint = { "TOPLEFT", "BOTTOMLEFT", left, top } end
+		PlaceList()
+	end
+	list:SetScript("OnDragStart", Drag)
+	list:SetScript("OnDragStop", Drop)
+	list:SetScript("OnMouseUp", function(_, button) if button == "RightButton" then Menu(list, nil, true) end end)
+	-- the parts you can click: left does it, right has the menu, and any of them drags the whole
+	local function Clickable(button)
+		button:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+		button:RegisterForDrag("LeftButton")
+		button:SetScript("OnDragStart", Drag)
+		button:SetScript("OnDragStop", Drop)
+		button.hover = button:CreateTexture(nil, "HIGHLIGHT")
+		button.hover:SetAllPoints()
+		if not T.Art(button.hover, "Options_List_Hover") then button.hover:SetColorTexture(1, 1, 1, 0.07) end
+		button:SetScript("OnEnter", function(self)
+			local stop = self.stop or self.entry and self.entry.stop
+			if not stop then return end
+			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+			GameTooltip:SetText(E.Instruction(stop), 1, 1, 1)
+			GameTooltip:AddLine(E.Summary(stop), 0.62, 0.65, 0.71, true)
+			-- what the icons are
+			local rewards = E.Rewards(stop)
+			for i = 1, math.min(#rewards, 8) do GameTooltip:AddLine(T.Inline(E.Icon(rewards[i].o), 16) .. " " .. E.Name(rewards[i].o) .. T.Hex(C.dim) .. "  " .. E.KIND_LABEL[rewards[i].kind] .. "|r", 1, 1, 1) end
+			if #rewards > 8 then GameTooltip:AddLine("and " .. #rewards - 8 .. " more", 0.62, 0.65, 0.71) end
+			if stop.distance then GameTooltip:AddLine(T.Yards(stop.distance) .. " away", 0.62, 0.65, 0.71) end
+			GameTooltip:AddLine((E.IsTarget(stop) and "Click for details" or "Click to do this one now") .. ", right-click to skip and more, drag to move", 0.43, 0.46, 0.52, true)
+			GameTooltip:Show()
+		end)
+		button:SetScript("OnLeave", function() GameTooltip:Hide() end)
+		button:SetScript("OnClick", function(self, which)
+			GameTooltip:Hide()
+			local stop = self.stop or self.entry and self.entry.stop
+			if which == "RightButton" then Menu(self, stop, true)
+			elseif stop and E.IsTarget(stop) then Details()
+			elseif stop then E.SetTarget(stop) end
+		end)
+	end
+	-- the bar
+	list.fold = T.IconButton(list, 14, nil, "Interface\\Buttons\\UI-MinusButton-Up", "Show or hide the steps below", function()
+		ns.db.listFolded = not ns.db.listFolded
+		PaintList()
+	end)
+	list.fold:SetPoint("TOPRIGHT", -4, -3)
+	list.left = T.Text(list, "GameFontHighlightSmall", C.dim, "RIGHT")
+	list.left:SetPoint("RIGHT", list.fold, "LEFT", -4, 0)
+	list.name = T.Text(list, "GameFontNormal")
+	list.name:SetPoint("TOPLEFT", EDGE, -7)
+	list.name:SetWidth(WIDE - 110)
+	-- how far the zone is. It opens your goals
+	local progress = CreateFrame("Button", nil, list)
+	progress:SetPoint("TOPLEFT", 0, -BAR)
+	progress:SetSize(WIDE, PROGRESS)
+	progress.bar = T.Bar(progress, 13)
+	progress.bar:SetPoint("TOPLEFT", EDGE, -2)
+	progress.bar:SetPoint("TOPRIGHT", -EDGE, -2)
+	progress:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+	progress:RegisterForDrag("LeftButton")
+	progress:SetScript("OnDragStart", Drag)
+	progress:SetScript("OnDragStop", Drop)
+	progress:SetScript("OnClick", function(_, which)
+		GameTooltip:Hide()
+		if which == "RightButton" then Menu(progress, nil, true) else ns.Window.ShowGoals() end
+	end)
+	progress:SetScript("OnEnter", function(self)
+		local report = self.report
+		if not report then return end
+		GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+		GameTooltip:SetText(report.place.name)
+		for _, line in ipairs(T.Goals(report)) do GameTooltip:AddLine(line) end
+		GameTooltip:AddLine(" ")
+		for _, kind in ipairs(E.KINDS) do
+			local part = report.kinds[kind]
+			if part and part.total > 0 then
+				local have, total = E.Progress(part)
+				local color = have >= total and C.green or C.text
+				if total > 0 then GameTooltip:AddDoubleLine(E.KIND_PLURAL[kind], have .. " of " .. total, 1, 1, 1, color[1], color[2], color[3]) end
+			end
+		end
+		if E.overall then
+			GameTooltip:AddLine(" ")
+			GameTooltip:AddDoubleLine("Everything in the game", E.Percent(E.overall), 1, 0.82, 0, 1, 1, 1)
+		end
+		GameTooltip:AddLine("Click to choose what to work on, right-click to hide the steps, drag to move", 0.43, 0.46, 0.52, true)
+		GameTooltip:Show()
+	end)
+	progress:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	list.progress = progress
+	-- the steps
+	list.steps = T.List(list, ROW, function(row)
+		Clickable(row)
+		row.fill = row:CreateTexture(nil, "BACKGROUND")
+		row.fill:SetAllPoints()
+		if not T.Art(row.fill, "Options_List_Active") then row.fill:SetColorTexture(1, 0.82, 0, 0.15) end
+		row.icon = row:CreateTexture(nil, "ARTWORK")
+		row.icon:SetSize(16, 16)
+		row.icon:SetPoint("LEFT", 4, 0)
+		row.right = T.Text(row, "GameFontHighlightSmall", C.dim, "RIGHT")
+		row.right:SetPoint("RIGHT", -4, 0)
+		-- (in line with each other, whatever the number next to them)
+		row.reward = T.Text(row, "GameFontHighlightSmall", C.text, "RIGHT")
+		row.title = T.Text(row, "GameFontHighlight")
+		row.title:SetPoint("LEFT", 26, 0)
+		row.title:SetPoint("RIGHT", row.reward, "LEFT", -6, 0)
+	end, PaintStep)
+	list.steps:SetWidth(WIDE - 26)
+	-- the boxes: your step as large as a title, with a gold edge, the others smaller
+	local function Box(main)
+		local box = CreateFrame("Button", nil, list)
+		local size = main and 24 or 18
+		box.inset = EDGE + size + 8
+		box:SetWidth(WIDE)
+		T.Box(box, main and C.accent)
+		Clickable(box)
+		box.icon = box:CreateTexture(nil, "ARTWORK")
+		box.icon:SetSize(size, size)
+		box.icon:SetPoint("TOPLEFT", EDGE, -EDGE)
+		box.text = T.Text(box, main and "GameFontNormalLarge" or "GameFontHighlight")
+		box.text:SetPoint("TOPLEFT", box.inset, -EDGE)
+		box.text:SetWidth(WIDE - box.inset - (main and 60 or EDGE))
+		box.text:SetWordWrap(true)
+		box.lines = T.Text(box, "GameFontHighlight", main and C.text or C.dim)
+		box.lines:SetWidth(WIDE - box.inset - EDGE)
+		box.lines:SetWordWrap(true)
+		box.lines:SetSpacing(3)
+		if main then
+			box.number = T.Text(box, "GameFontHighlightSmall", C.dim, "RIGHT")
+			box.number:SetPoint("TOPRIGHT", -EDGE, -EDGE - 2)
+		end
+		box:Hide()
+		return box
+	end
+	list.main, list.near = Box(true), {}
+	list.boxes = { list.main }
+	for i = 1, NEAR + 1 do
+		list.near[i] = Box()
+		list.boxes[i + 1] = list.near[i]
+	end
+	list.more = CreateFrame("Frame", nil, list)
+	list.more:SetSize(WIDE, 22)
+	T.Box(list.more)
+	list.more.text = T.Text(list.more, "GameFontHighlightSmall", C.dim)
+	list.more.text:SetPoint("LEFT", EDGE, 0)
+	list.boxes[#list.boxes + 1] = list.more
+	PlaceList()
+	A.list = list
 end
 
 ns.On("LOADED", function()
 	hud = CreateFrame("Button", nil, UIParent)
 	-- the arrow on top, what to do centred below it
-	hud:SetSize(360, 96)
+	hud:SetSize(360, 112)
 	hud:SetFrameStrata("MEDIUM")
 	hud:Hide()
 	hud.icon = hud:CreateTexture(nil, "ARTWORK")
-	hud.icon:SetPoint("CENTER", hud, "TOP", 0, -25)
+	hud.icon:SetPoint("CENTER", hud, "TOP", 0, -34)
 	local function Line(font, y)
 		local text = T.WorldText(hud, font, nil, "CENTER")
 		text:SetPoint("TOPLEFT", 4, y)
 		text:SetPoint("TOPRIGHT", -4, y)
 		return text
 	end
-	hud.title = Line("GameFontNormalLarge", -53)
-	hud.sub = Line("GameFontHighlight", -75)
+	hud.title = Line("GameFontNormalLarge", -71)
+	hud.sub = Line("GameFontHighlight", -93)
 	-- what to get there, one per line, as far down as it needs
 	hud.goods = T.WorldText(hud, "GameFontHighlight", nil, "CENTER")
-	hud.goods:SetPoint("TOP", 0, -95)
+	hud.goods:SetPoint("TOP", 0, -113)
 	hud.goods:SetWidth(340)
 	hud.goods:SetWordWrap(true)
 	hud.goods:SetSpacing(3)
-	hud.stretch = T.Shade(hud, 48)
+	hud.stretch = T.Shade(hud, 64)
 	local ok, model = pcall(CreateFrame, "PlayerModel", nil, hud)
 	if ok and model then
 		hud.model = model
-		model:SetSize(64, 64)
-		model:SetPoint("BOTTOM", hud, "TOP", -64, -52)
+		model:SetSize(80, 80)
+		model:SetPoint("BOTTOM", hud, "TOP", -76, -68)
 		model:EnableMouse(false)
 		-- head and shoulders; the model arrives a moment after asking for it
 		local function Frame() if model.SetPortraitZoom then model:SetPortraitZoom(0.7) end end
@@ -183,38 +725,29 @@ ns.On("LOADED", function()
 		model:SetScript("OnShow", Frame)
 		model:Hide()
 	end
-	hud.close = T.IconButton(hud, 14, "common-icon-redx", "Interface\\RaidFrame\\ReadyCheck-NotReady",
-		"Stop guiding and hide this. It comes back when you pick \"Guide me through this zone\" or \"Guide me there\", or tick \"Show the arrow\" in the window or the options.", function()
-			GameTooltip:Hide()
-			E.StopGuiding()
-			ns.Window.Refresh(true)
-		end)
-	hud.close:SetPoint("CENTER", hud, "TOP", 66, -25)
-	hud.skip = T.IconButton(hud, 14, "common-icon-forwardarrow", "Interface\\ChatFrame\\ChatFrameExpandArrow", "Skip this step for now", function() E.SkipTarget() end)
-	hud.skip:SetPoint("CENTER", hud, "TOP", 44, -25)
 	hud:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 	hud:SetScript("OnClick", function(_, button)
-		if button == "RightButton" then
-			if point then ns.Map.Open(point, hud.title:GetText(), E.target and E.Summary(E.target)) end
-		else
-			ns.Window.Show("next")
-			ns.Window.SelectTarget()
-		end
+		if button == "RightButton" then Menu(hud, E.target) else Details() end
 	end)
 	hud:SetScript("OnEnter", function(self)
-		GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
-		GameTooltip:SetText(E.target and E.Instruction(E.target) or "ATT Compass", 1, 1, 1)
-		for i, good in ipairs(E.target and E.Goods(E.target) or {}) do
+		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+		local stop = E.target
+		GameTooltip:SetText(stop and E.Instruction(stop) or "ATT Compass", 1, 1, 1)
+		for i, good in ipairs(stop and E.Goods(stop) or {}) do
 			if i > 15 then break end
 			GameTooltip:AddLine(good.name, 0.62, 0.65, 0.71, true)
 		end
 		if E.Tour() then GameTooltip:AddLine("On your route through " .. E.Tour().name .. ": " .. E.TourLeft() .. " to go", 1, 0.82, 0, true) end
-		GameTooltip:AddLine("Click for details, right-click for the map, drag to move", 0.43, 0.46, 0.52, true)
+		GameTooltip:AddLine("Click for details, right-click to skip, hide and more, drag to move", 0.43, 0.46, 0.52, true)
 		GameTooltip:Show()
 	end)
 	hud:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	T.Movable(hud, hud, "arrowPoint")
+	-- the item can't move along: it waits until the arrow is let go
+	hud:HookScript("OnDragStart", function() A.dragging = true A.PlaceItem() end)
+	hud:HookScript("OnDragStop", function() A.dragging = false A.PlaceItem() end)
 	T.Scale(hud, "arrowPoint", ns.db.arrowScale, "TOP", 0, -150)
+	A.MakeList()
 	local since = 0
 	hud:SetScript("OnUpdate", function(_, elapsed)
 		since = since + elapsed
@@ -226,6 +759,7 @@ ns.On("LOADED", function()
 end)
 ns.On("SCALE", function()
 	T.Scale(hud, "arrowPoint", ns.db.arrowScale, "TOP", 0, -150)
+	A.PlaceItem()
 end)
 ns.On("TARGET", A.Update)
 
@@ -273,87 +807,3 @@ ns.On("LOADED", function()
 		toast:Show()
 	end)
 end)
-
----------------------------------------------------------------------------
--- Progress: the zone you're in at a glance, always on screen
----------------------------------------------------------------------------
-local panel
-local function PaintProgress()
-	local report = E.here
-	if not (ns.db.progress and ns.ready and report) then panel:Hide() return end
-	panel:Show()
-	panel.title:SetText(report.place.name .. ", " .. E.GoalName())
-	panel.bar:Set(report)
-	if report.total == 0 then panel.bar.text:SetText("Nothing to collect here") end
-	local count = 0
-	for _, stop in ipairs(E.stops or {}) do if not stop.away and not ns.session.skipped[stop.key] then count = count + 1 end end
-	local stop, tour = E.target or E.First(), E.Tour()
-	if tour and E.tourStops then
-		local left = E.TourLeft()
-		panel.sub:SetText((E.OnTour() and "Route: " or "Route through " .. tour.name .. ": ") .. (left == 1 and "1 step to go" or left .. " steps to go"))
-	elseif ns.db.arrow and E.target or not stop then
-		-- the arrow already says what is next
-		panel.sub:SetText(count == 0 and "Nothing more to do here right now" or count == 1 and "1 step you can do now" or count .. " steps you can do now")
-	else
-		local _, distance = E.Nearest(stop.points, E.PlayerWorld())
-		E.waiting = false
-		panel.sub:SetText("Next: " .. E.Instruction(stop) .. (distance and "  " .. T.Hex(C.dim) .. T.Yards(distance) .. "|r" or ""))
-		if E.waiting then ns.Debounce("progressnames", 0.7, PaintProgress) end
-	end
-end
-ns.On("LOADED", function()
-	panel = CreateFrame("Button", nil, UIParent)
-	panel:SetSize(280, 60)
-	panel:SetFrameStrata("MEDIUM")
-	panel:Hide()
-	T.Shade(panel, 0)
-	panel.title = T.WorldText(panel, "GameFontNormal", nil, "CENTER")
-	panel.title:SetPoint("TOPLEFT", 24, -5)
-	panel.title:SetPoint("TOPRIGHT", -24, -5)
-	panel.bar = T.Bar(panel, 13)
-	panel.bar:SetPoint("TOPLEFT", 25, -23)
-	panel.bar:SetPoint("TOPRIGHT", -25, -23)
-	panel.sub = T.WorldText(panel, "GameFontHighlightSmall", nil, "CENTER")
-	panel.sub:SetPoint("TOPLEFT", 4, -42)
-	panel.sub:SetPoint("TOPRIGHT", -4, -42)
-	panel.close = T.IconButton(panel, 10, "common-icon-redx", "Interface\\RaidFrame\\ReadyCheck-NotReady",
-		"Hide this. To bring it back, tick \"Progress bar\" in the window or the options.", function()
-			GameTooltip:Hide()
-			ns.db.progress = false
-			ns.Fire("TARGET")
-		end)
-	panel.close:SetPoint("TOPRIGHT", -4, -2)
-	panel:RegisterForClicks("LeftButtonUp")
-	-- the bar opens your goals, the rest of it the window
-	panel:SetScript("OnClick", function(self) if self.bar:IsMouseOver() then ns.Window.ShowGoals() else ns.Window.Toggle() end end)
-	panel:SetScript("OnEnter", function(self)
-		local report = E.here
-		if not report then return end
-		GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
-		GameTooltip:SetText(report.place.name)
-		for _, line in ipairs(T.Goals(report)) do GameTooltip:AddLine(line) end
-		GameTooltip:AddLine(" ")
-		for _, kind in ipairs(E.KINDS) do
-			local part = report.kinds[kind]
-			if part and part.total > 0 then
-				local have, total = E.Progress(part)
-				local color = have >= total and C.green or C.text
-				if total > 0 then GameTooltip:AddDoubleLine(E.KIND_PLURAL[kind], have .. " of " .. total, 1, 1, 1, color[1], color[2], color[3]) end
-			end
-		end
-		if E.overall then
-			GameTooltip:AddLine(" ")
-			GameTooltip:AddDoubleLine("Everything in the game", E.Percent(E.overall), 1, 0.82, 0, 1, 1, 1)
-		end
-		GameTooltip:AddLine("Click the bar to choose what to work on, the rest for the window. Drag to move", 0.43, 0.46, 0.52, true)
-		GameTooltip:Show()
-	end)
-	panel:SetScript("OnLeave", function() GameTooltip:Hide() end)
-	T.Movable(panel, panel, "progressPoint")
-	T.Scale(panel, "progressPoint", ns.db.progressScale, "TOP", 0, -30)
-	A.progress = panel
-end)
-ns.On("SCALE", function()
-	T.Scale(panel, "progressPoint", ns.db.progressScale, "TOP", 0, -30)
-end)
-for _, event in ipairs({ "UPDATED", "TARGET", "MOVED" }) do ns.On(event, function() PaintProgress() end) end

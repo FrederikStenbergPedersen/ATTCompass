@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.12.0
+
+- The item a quest needs is right next to the arrow, with its cooldown and charges. One click uses it. In combat the game doesn't let addons change such a button, so it follows when the fight is over.
+- The steps have a place of their own on screen: how far the zone is, and under it every step in order to scroll through. Click a step to do it now, right-click it to skip it or see it on the map. Scrolling doesn't change your route.
+- On top of it, in boxes, what you can do right now: your step in full, and up to four other things within about 100 yards of you. Which quests to pick up or hand in, what to buy, and for a quest you are on, what is missing here and who has it. Click one to do it now. A quest you skip still shows up here when you are close.
+- Every step starts with what you have to do, each with its own color and sign: New quest, In progress, Turn in, Kill, Kill rare, Buy from, Learn from, Explore, and so on. On the right are the icons of what it gets you. Hover over a step to see what they are.
+- The progress bar is part of the steps now, instead of one more thing on your screen. Click it to choose what to work on.
+- "Everything here" in the window ends with all that is done in that zone, also from before you had this addon.
+- Drag the steps to where you want them. The boxes grow upwards, so the rest stays put. Fold the steps away with the small button, or choose in the options how many you see and how large they are.
+- The arrow only points: the arrow, who to look for, and how far. It is a gold one of its own now, larger, and always the same size, so it fits above your action bars. Hide the steps with a right-click and it says what to do again, as before.
+- Routes clear an area before they leave it, in every zone: all there is to do there, the quests that open on the way, and handing them in. In the Valley of Trials that means all of it before going to Sen'jin Village. Short trips that lead back are part of it, taken together, with what lies beside the way.
+- A quest whose enemies live all over the zone no longer pulls you away from an area: it comes later in the route, while you make progress on it along the way. With nothing else left near them, it is your next step.
+- A quest you have stays in your route when nobody has recorded where its objective is. The arrow then leads to where you took it.
+- NPCs that walk around: the arrow leads to the closest part of their way and then along it, until you have them as your target or under your mouse. Needs Questie, which knows where they walk; nameplates can stay off.
+- Nothing sends you to a seller or trainer who only deals with friends of their faction anymore, such as Raptor Riding from Xar'Ti, until your standing is good enough. It waits in the list with what it needs.
+- "You're here" has a place marker instead of a checkmark.
+- Right-click the arrow or a step to skip it, go back to one you skipped, or see it on the map. The two buttons next to it are gone.
+- The options are sorted by what they change: the arrow, the steps, the maps, the window. The item button, the steps, the progress bar and the details in the boxes can each be switched off.
+
 ## 0.11.0
 
 - Smarter routes: a route now looks ahead. It knows a quest brings objectives and a trip back, and that it can open the next one, so you empty a town before you leave it and do what is close together in one go.

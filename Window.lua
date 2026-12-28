@@ -118,6 +118,21 @@ local function ZoneEntries(report)
 		end
 	end
 	AddWho(entries, report)
+	-- everything behind you, also from before this addon. (names are only asked for when they are needed)
+	local done = {}
+	for _, thing in ipairs(report.finished) do
+		if W.search == "" or Matches((E.Name(thing.o))) then done[#done + 1] = { type = "done", thing = thing } end
+	end
+	if E.Goal() == "account" then
+		for _, thing in ipairs(groups.had or {}) do if E.Shared(thing) then done[#done + 1] = { type = "done", thing = thing, shared = true } end end
+	end
+	for index, entry in ipairs(done) do entry.index = index end
+	table.sort(done, function(a, b)
+		if a.thing.kind ~= b.thing.kind then return KIND_ORDER[a.thing.kind] < KIND_ORDER[b.thing.kind] end
+		return a.index < b.index
+	end)
+	if #done > 0 then entries[#entries + 1] = { type = "head", text = "Done", amount = #done } end
+	for _, entry in ipairs(done) do entries[#entries + 1] = entry end
 	return entries
 end
 
@@ -283,7 +298,7 @@ local function BuildRow(row)
 	row:SetScript("OnEnter", function(self)
 		local entry = self.entry
 		if not entry or entry.type == "head" then return end
-		if entry.type ~= "thing" then return end
+		if entry.type ~= "thing" and entry.type ~= "done" then return end
 		local thing = entry.thing
 		T.ThingTooltip(self, thing)
 		if entry.shared or not entry.member and E.Shared(thing) then
@@ -293,7 +308,7 @@ local function BuildRow(row)
 	end)
 	row:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	row:SetScript("OnClick", function(self)
-		if not self.entry or self.entry.type == "head" then return end
+		if not self.entry or self.entry.type == "head" or self.entry.type == "done" then return end
 		if self.entry.type == "who" then W.ShowMember(self.entry.id) return end
 		local entry, key, now = self.entry, KeyOf(self.entry), GetTime()
 		-- (the list hands out its rows anew on a refresh, so a double click has to be noticed here)
@@ -352,6 +367,12 @@ local function PaintRow(row, entry)
 		local own = not entry.found and not entry.member and thing.status ~= "other" and thing.status ~= "locked"
 		row.right:SetText(entry.found and thing.place.name or thing.kind ~= "quest" and E.KIND_LABEL[thing.kind] or own and info.label or entry.open and "Can pick up now" or "")
 		T.Paint(row.right, (own and thing.kind == "quest" and info.doable or entry.open) and C.green or C.faint)
+	elseif entry.type == "done" then
+		local thing = entry.thing
+			T.Art(row.icon, "common-icon-checkmark", "Interface\\RaidFrame\\ReadyCheck-Ready")
+		row.title:SetText((E.Name(thing.o)))
+		row.sub:SetText(entry.shared and E.DoneBy(thing.o) or E.KIND_LABEL[thing.kind])
+		row.right:SetText("")
 	elseif entry.type == "who" then
 		row.icon:Hide()
 		row.title:SetText(entry.title)
@@ -915,11 +936,11 @@ local function Build()
 		ns.db.arrow = not ns.db.arrow
 		ns.Fire("TARGET")
 	end)
-	W.progressButton = Check(LEFT + 134, "A small bar on your screen with your progress in the zone you are in.", function()
-		ns.db.progress = not ns.db.progress
+	W.stepsButton = Check(LEFT + 134, "Your steps on screen, with how far the zone is and what you can do right now.", function()
+		ns.db.nearby = not ns.db.nearby
 		ns.Fire("TARGET")
 	end)
-	W.progressButton.label:SetText("Progress bar")
+	W.stepsButton.label:SetText("Show the steps")
 	W.routeButton = T.Button(frame, "Guide me through this zone", function()
 		local place = W.place or E.here and E.here.place
 		if W.routeStops then E.StopTour() elseif place then E.StartTour(place) end
@@ -1054,8 +1075,8 @@ function W.Refresh(keepPlace)
 	W.arrowButton:SetShown(not asking)
 	W.arrowButton:SetChecked(ns.db.arrow and true or false)
 	W.arrowButton.label:SetText(ns.ready and E.here and not E.target and ns.db.arrow and "Nothing to point at" or "Show the arrow")
-	W.progressButton:SetShown(not asking and W.view == "next")
-	W.progressButton:SetChecked(ns.db.progress and true or false)
+	W.stepsButton:SetShown(not asking and W.view == "next")
+	W.stepsButton:SetChecked(ns.db.nearby and true or false)
 	-- one button: start with the zone on screen, or stop the one that is on
 	local zone = (W.view == "next" or W.view == "zone") and (W.view == "zone" and W.place or E.here and E.here.place) or nil
 	local tour = ns.char.tour
@@ -1078,7 +1099,7 @@ function W.Refresh(keepPlace)
 		if W.selected and KeyOf(entry) == W.selected then chosen = entry break end
 	end
 	if not chosen and W.view == "next" then
-		for _, entry in ipairs(entries) do if entry.type ~= "head" then chosen = entry break end end
+		for _, entry in ipairs(entries) do if entry.type ~= "head" and entry.type ~= "done" then chosen = entry break end end
 	end
 	W.entry, W.selected = chosen, KeyOf(chosen)
 

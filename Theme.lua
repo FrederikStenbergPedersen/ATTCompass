@@ -1,4 +1,4 @@
--- Building blocks. Everything you see is the game's own: its fonts, tabs, buttons, lists and artwork.
+-- Building blocks. Everything you see but the arrow is the game's own: its fonts, tabs, buttons, lists and artwork.
 -- This file only puts them together, so the addon looks (and is skinned) like the rest of the interface.
 local _, ns = ...
 local T = {}
@@ -6,7 +6,7 @@ ns.Theme = T
 
 T.color = {
 	text = { 1, 1, 1 }, dim = { 0.75, 0.75, 0.75 }, faint = { 0.55, 0.55, 0.55 }, accent = { 1, 0.82, 0 },
-	green = { 0.35, 0.9, 0.35 }, orange = { 1, 0.55, 0.25 }, red = { 1, 0.3, 0.25 }, bronze = { 0.66, 0.49, 0.28 },
+	green = { 0.35, 0.9, 0.35 }, orange = { 1, 0.55, 0.25 }, red = { 1, 0.3, 0.25 }, bronze = { 0.66, 0.49, 0.28 }, blue = { 0.5, 0.78, 1 },
 }
 local C = T.color
 function T.Hex(color) return ("|cff%02x%02x%02x"):format(color[1] * 255, color[2] * 255, color[3] * 255) end
@@ -20,6 +20,9 @@ function T.Text(parent, font, color, align)
 	text:SetWordWrap(false)
 	return text
 end
+
+-- An icon in the middle of a text, without its grey border
+function T.Inline(icon, size) return ("|T%s:%d:%d:0:0:64:64:5:59:5:59|t"):format(tostring(icon), size, size) end
 
 -- A piece of the game's artwork, or the older texture when this client doesn't have it
 function T.Art(texture, atlas, fallback)
@@ -42,9 +45,10 @@ function T.Rule(parent)
 	rule:SetColorTexture(C.bronze[1], C.bronze[2], C.bronze[3], 0.5)
 	return rule
 end
-local function Edges(frame, alpha)
+local function Edges(frame, alpha, color)
 	for i, spec in ipairs({ { "TOPLEFT", "TOPRIGHT" }, { "BOTTOMLEFT", "BOTTOMRIGHT" }, { "TOPLEFT", "BOTTOMLEFT" }, { "TOPRIGHT", "BOTTOMRIGHT" } }) do
 		local edge = T.Rule(frame)
+		if color then edge:SetColorTexture(color[1], color[2], color[3], 0.8) end
 		edge:SetAlpha(alpha)
 		edge:SetPoint(spec[1])
 		edge:SetPoint(spec[2])
@@ -69,6 +73,18 @@ function T.Panel(frame)
 	Light("TOPLEFT", "TOPRIGHT", 220, CreateColor(0.55, 0.41, 0.22, 0), CreateColor(0.55, 0.41, 0.22, 0.2))
 	Light("BOTTOMLEFT", "BOTTOMRIGHT", 200, CreateColor(0, 0, 0, 0.4), CreateColor(0, 0, 0, 0))
 	Edges(frame, 1)
+end
+-- A small piece of the same stone, a little darker so text stands out on it. gold: the edge of the one that matters most
+function T.Box(frame, gold)
+	local stone = frame:CreateTexture(nil, "BACKGROUND", nil, -8)
+	stone:SetTexture("Interface\\FrameGeneral\\UI-Background-Rock", "REPEAT", "REPEAT")
+	stone:SetHorizTile(true)
+	stone:SetVertTile(true)
+	stone:SetAllPoints()
+	local shade = frame:CreateTexture(nil, "BACKGROUND", nil, -7)
+	shade:SetColorTexture(0.12, 0.08, 0.04, 0.45)
+	shade:SetAllPoints()
+	Edges(frame, 1, gold)
 end
 -- A slightly darker area in the panel that holds something
 function T.Inset(parent, inside, left, top, right, bottom)

@@ -147,6 +147,77 @@ function Q.TurnIn(questID)
 	if finishers[2] and finishers[2][1] then return "o", finishers[2][1] end
 end
 
+-- Where an NPC walks, as lines of places in the world, or false when it stands still. Only when all there are of it walk:
+-- one of many that does says nothing about the one you find.
+local PIECE, OFF_ROUTE = 15, 200 -- yards
+local pathCache = {}
+local function Paths(id)
+	local db, zones = QuestieModule("QuestieDB"), QuestieModule("ZoneDB")
+	if not (db and zones) then return nil end
+	if pathCache[id] ~= nil then return pathCache[id] end
+	local paths = {}
+	local ok = pcall(function()
+		local spawns = 0
+		for _, spots in pairs(db.QueryNPCSingle(id, "spawns") or {}) do spawns = spawns + #spots end
+		for area, lines in pairs(db.QueryNPCSingle(id, "waypoints") or {}) do
+			local map = zones:GetUiMapIdByAreaId(area)
+			for _, line in ipairs(map and lines or {}) do
+				local path, last = { length = 0 }, nil
+				for _, spot in ipairs(line) do
+					local x, y = spot[1], spot[2]
+					local world = x and y and x > 0 and y > 0 and E.World({ map, x, y })
+					if world and not last then
+						path[1], last = world, world
+					elseif world and world[1] == last[1] then
+						-- in pieces of about the same size, so it can be followed closely
+						local north, west = world[2] - last[2], world[3] - last[3]
+						local far = math.sqrt(north * north + west * west)
+						local pieces = math.floor(far / PIECE + 0.5)
+						for i = 1, pieces do path[#path + 1] = { world[1], last[2] + north * i / pieces, last[3] + west * i / pieces } end
+						if pieces > 0 then path.length, last = path.length + far, world end
+					end
+				end
+				if #path > 1 then
+					local first, final = path[1], path[#path]
+					path.loop = #path > 3 and (first[2] - final[2]) ^ 2 + (first[3] - final[3]) ^ 2 < (2 * PIECE) ^ 2
+					paths[#paths + 1] = path
+				end
+			end
+		end
+		if #paths < spawns then paths = {} end
+	end)
+	pathCache[id] = ok and #paths > 0 and paths or false
+	return pathCache[id]
+end
+-- The routes of whoever this step leads to
+function E.Walks(stop)
+	local lead = stop.lead
+	if lead.whoKind ~= "n" or not lead.whoID or lead.around or lead.several or not stop.points then return nil end
+	if stop.walks == nil then
+		local paths = Paths(lead.whoID)
+		if paths == nil then return nil end -- Questie is still loading
+		stop.walks = false
+		-- (when ATT knows it somewhere else entirely, ATT is right)
+		for _, path in ipairs(paths or {}) do
+			for _, point in ipairs(stop.points) do
+				local world = E.World(point)
+				for _, spot in ipairs(world and path or {}) do
+					if world[1] == spot[1] and (world[2] - spot[2]) ^ 2 + (world[3] - spot[3]) ^ 2 < OFF_ROUTE ^ 2 then stop.walks = paths break end
+				end
+			end
+		end
+	end
+	return stop.walks or nil
+end
+-- Whether you have this NPC in front of you: as your target, under the mouse, or talking to it
+function E.Sees(id)
+	for _, unit in ipairs({ "target", "mouseover", "npc", "softinteract" }) do
+		local ok, guid = pcall(UnitGUID, unit)
+		guid = ok and ns.Text(guid)
+		if guid and tonumber((select(6, strsplit("-", guid)))) == id and guid:sub(1, 8) == "Creature" then return true end
+	end
+	return false
+end
 -- Where an unfinished quest takes you: positions, and which creature or object ("n" or "o", id)
 function Q.Objective(questID)
 	local db = QuestieModule("QuestieDB")
@@ -410,11 +481,16 @@ local function FactionName(id)
 	local faction = ns.att.SearchForObject("factionID", id, "key")
 	return faction and (E.Name(faction)) or "a faction"
 end
+-- (it can also be asked by whoever sells or teaches it, or by what they are listed under)
 local function ReputationNeeded(o)
-	local need = o.minReputation
-	if type(need) ~= "table" or not need[1] then return nil end
-	if need[2] and (Reputation(need[1]) or 0) >= need[2] then return nil end
-	return FactionName(need[1])
+	local group, depth = o, 0
+	while group and depth < 25 do
+		depth = depth + 1
+		local need = group.minReputation
+		if type(need) == "table" and need[1] and not (need[2] and (Reputation(need[1]) or 0) >= need[2]) then return FactionName(need[1]) end
+		if group.key == "questID" or group.key == "instanceID" or group.key == "mapID" then break end
+		group = group.sourceParent or group.parent
+	end
 end
 
 ---------------------------------------------------------------------------
@@ -914,6 +990,17 @@ PlaceQuest = function(thing, quest)
 			thing.who = kind == "n" and E.NPCName(target) or kind == "o" and E.ObjectName(target) or nil
 		end
 		thing.note = "Follow your quest log for the exact objectives."
+		-- nobody knows where: most are done near where the quest came from. Better there than forgotten
+		if not thing.points then
+			local from = { points = CoordPoints(quest.coords) }
+			for _, npc in IDs(quest.qg, quest.qgs) do
+				if not from.points then UsePlace(from, "n", npc) end
+				break
+			end
+			if not from.points then UseProviders(from, quest) end
+			thing.points, thing.around = from.points, from.points and true or nil
+			if thing.around then thing.note = "Nobody has recorded the exact spot. This is where the quest comes from." end
+		end
 		return
 	end
 	thing.verb = thing.verb or "Pick up from"
@@ -997,7 +1084,7 @@ function E.Describe(o)
 		if not thing.status then
 			local level = LevelNeeded(o)
 			local faction = ReputationNeeded(o)
-			if thing.verb == "Buy from" and faction then
+			if (thing.verb == "Buy from" or thing.verb == "Learn from") and faction then
 				thing.status, thing.reason = "rep", "You need a better standing with " .. faction .. "."
 			elseif thing.kind ~= "look" and level > (ns.Num(UnitLevel("player")) or 1) then
 				thing.status, thing.reason = "level", "Come back at level " .. level .. "."
@@ -1159,7 +1246,7 @@ end
 local function Wanted(kind) return ns.db.kinds[kind] ~= false end
 -- Everything about one place: totals, the Things left, and the stops to make
 function E.Scan(place)
-	local report = { place = place, total = 0, have = 0, any = 0, shared = 0, fresh = 0, other = 0, gone = 0, errors = 0, things = {}, kinds = {} }
+	local report = { place = place, total = 0, have = 0, any = 0, shared = 0, fresh = 0, other = 0, gone = 0, errors = 0, things = {}, finished = {}, kinds = {} }
 	local seen, index = {}, {}
 	E.Visit(place, function(o)
 		local key = E.Key(o)
@@ -1177,6 +1264,7 @@ function E.Scan(place)
 				if known then
 					report.have, part.have = report.have + 1, part.have + 1
 					report.any, part.any = report.any + 1, part.any + 1
+					report.finished[#report.finished + 1] = { key = key, o = o, kind = kind }
 				end
 			end
 		end
@@ -1410,8 +1498,179 @@ local function PlaceOf(map)
 	return placeOf[map]
 end
 
+-- The named areas of a zone (Valley of Trials, Razor Hill...): every spot belongs to the one closest to it
+-- (read straight from ATT's table of positions: its lists leave out what a player's settings hide)
+local areas, askAreas = {}, {}
+local function Areas(place)
+	if areas[place.id] then return areas[place.id] end
+	if place.instance or GetTime() < (askAreas[place.id] or 0) then return {} end
+	local list, seen = {}, {}
+	local function Add(id, coords)
+		for _, point in ipairs(not seen[id] and CoordPoints(coords) or {}) do
+			local world = PlaceOf(point[1]) == place.id and E.World(point)
+			if world then
+				seen[id] = true
+				list[#list + 1] = { id = id, world = world }
+			end
+		end
+	end
+	local known = ns.att.ExplorationAreaPositionDB
+	for id, coords in pairs(type(known) == "table" and known or {}) do Add(id, coords) end
+	if #list == 0 then
+		local function Look(o)
+			if o.key == "explorationID" then Add(o.explorationID, o.coords) end
+			for _, child in ipairs(o.g or {}) do Look(child) end
+		end
+		for _, o in ipairs(ns.att.SearchForField("mapID", place.map) or {}) do
+			if not o.isContinent and (o.key == "explorationID" or o.key == "mapID" and o.mapID == place.map) then Look(o) end
+		end
+	end
+	table.sort(list, function(a, b)
+		if a.id ~= b.id then return a.id < b.id end
+		return a.world[2] < b.world[2]
+	end)
+	-- (nothing yet: ask again later instead of remembering that)
+	if #list > 0 then areas[place.id] = list else askAreas[place.id] = GetTime() + 30 end
+	return list
+end
+function E.AreaOf(place, world)
+	local best, closest
+	for _, area in ipairs(world and Areas(place) or {}) do
+		if area.world[1] == world[1] then
+			local distance = (area.world[2] - world[2]) ^ 2 + (area.world[3] - world[3]) ^ 2
+			if not closest or distance < closest then best, closest = area.id, distance end
+		end
+	end
+	return best
+end
+
+---------------------------------------------------------------------------
+-- On the side: a quest whose enemies live all over the zone belongs to no area. You meet them while doing the rest, so
+-- it waits until there is nothing else left to do near them.
+---------------------------------------------------------------------------
+local ALL_OVER, SPREAD, MANY = 3, 2, 15 -- areas; or areas and enemies to defeat
+local CELL = 150 -- yards: how close something has to be to count as near them
+local fields = {}
+-- What each objective needs: where all of it is in this zone, over how many areas, and the best chance of getting one
+local function Fields(place, quest)
+	local key = place.id .. ":" .. quest.questID
+	if fields[key] then return fields[key] end
+	local db, list = QuestieModule("QuestieDB"), {}
+	local function Field(index)
+		local field, count, seen = { index = index, points = {}, whose = {}, chance = nil, areas = 0 }, {}, {}
+		function field.Add(kind, id, item)
+			if seen[kind .. id] then return end
+			seen[kind .. id] = true
+			local found = { who = true }
+			UsePlace(found, kind, id)
+			field.Points(found.points, kind .. id)
+			local ok, rate = pcall(function() return item and kind == "n" and db and db.GetItemDroprate(item, id) end)
+			rate = ok and (type(rate) == "table" and rate[1] or rate) or nil
+			if type(rate) == "number" and rate > 0 then field.chance = math.max(field.chance or 0, math.min(rate, 100) / 100) end
+		end
+		function field.Points(points, whose)
+			for _, point in ipairs(points or {}) do
+				local world = PlaceOf(point[1]) == place.id and E.World(point)
+				if world then
+					field.points[#field.points + 1] = point
+					field.whose[#field.points] = whose
+					local area = E.AreaOf(place, world) or 0
+					count[area] = (count[area] or 0) + 1
+				end
+			end
+		end
+		-- what has this item
+		function field.Item(item)
+			for name, kind in pairs({ npcDrops = "n", objectDrops = "o" }) do
+				local ok, sources = pcall(function() return db and db.QueryItemSingle(item, name) end)
+				for at, id in ipairs(ok and type(sources) == "table" and sources or {}) do
+					if at > 25 then break end
+					field.Add(kind, id, item)
+				end
+			end
+		end
+		function field.Close()
+			-- (one that strayed across the line doesn't count)
+			for _, number in pairs(count) do if number >= 2 and number >= #field.points * 0.05 then field.areas = field.areas + 1 end end
+			list[#list + 1] = field
+		end
+		return field
+	end
+	for _, child in ipairs(quest.g or {}) do
+		if child.key == "objectiveID" then
+			ns.Breathe()
+			local field, item = Field(child.objectiveID), nil
+			for _, provider in ipairs(child.providers or {}) do if provider[1] == "i" then item = provider[2] end end
+			for at, id in IDs(child.cr, child.crs) do
+				if at > 25 then break end
+				field.Add("n", id, item)
+			end
+			for _, provider in ipairs(child.providers or {}) do
+				if (provider[1] == "n" or provider[1] == "o") and provider[2] > 0 then field.Add(provider[1], provider[2]) end
+			end
+			if #field.points == 0 then field.Points(CoordPoints(child.coords)) end
+			if #field.points == 0 and item then field.Item(item) end
+			field.Close()
+		end
+	end
+	-- ATT doesn't say what it takes: Questie may
+	if #list == 0 and db then
+		local ok, objectives = pcall(db.QueryQuestSingle, quest.questID, "objectives")
+		for index, kind in ipairs({ "n", "o", "i" }) do
+			for _, target in ipairs(ok and type(objectives) == "table" and type(objectives[index]) == "table" and objectives[index] or {}) do
+				if type(target) == "table" and type(target[1]) == "number" then
+					ns.Breathe()
+					local field = Field(nil)
+					if kind == "i" then field.Item(target[1]) else field.Add(kind, target[1]) end
+					field.Close()
+				end
+			end
+		end
+	end
+	-- (not while Questie is loading, or before ATT knows the areas)
+	if #Areas(place) > 0 and (db or not _G.Questie) then fields[key] = list end
+	return list
+end
+-- Where everything is that this quest still needs, when it is one to do on the side
+local function OnTheSide(place, quest, started)
+	if place.instance then return nil end
+	local ok, objectives = false, nil
+	if started then ok, objectives = pcall(C_QuestLog.GetQuestObjectives, quest.questID) end
+	objectives = ok and type(objectives) == "table" and objectives or {}
+	local list = Fields(place, quest)
+	local points, known, all = {}, {}, #list > 0
+	for _, field in ipairs(list) do
+		local objective = objectives[field.index or 0]
+		if field.index then known[field.index] = true end
+		if not (objective and objective.finished) then
+			local kills = (objective and ns.Num(objective.numRequired) or 1) / (field.chance or 1)
+			all = all and (field.areas >= ALL_OVER or field.areas >= SPREAD and kills >= MANY)
+			for _, point in ipairs(field.points) do points[#points + 1] = point end
+		end
+	end
+	-- an objective nobody has a place for could be anything
+	for index, objective in ipairs(objectives) do
+		if list[1] and list[1].index and not objective.finished and not known[index] then all = false end
+	end
+	return all and #points > 0 and points or nil
+end
+-- The part of the world where that is, to see quickly whether something is close to it
+local function Ground(points)
+	local ground = {}
+	for _, point in ipairs(points or {}) do
+		local world = E.World(point)
+		if world then
+			local north, west = math.floor(world[2] / CELL), math.floor(world[3] / CELL)
+			for i = -1, 1 do for j = -1, 1 do ground[(north + i) * 10000 + west + j] = true end end
+		end
+	end
+	return ground
+end
+local function OnGround(ground, world) return ground[math.floor(world[2] / CELL) * 10000 + math.floor(world[3] / CELL)] or false end
+
 -- Lower is better, in "yards worth walking"
 local EFFORT = { quest = 0, explore = 0, flight = -150, special = 250, recipe = 350, look = 450, other = 350 }
+local HELD = 700 -- something for on the side, while there is more to do near it
 local function Score(stop)
 	-- what the arrow can lead to comes before what it can't
 	local score = stop.distance or stop.point and 500000 or 1000000
@@ -1421,16 +1680,20 @@ local function Score(stop)
 		local effort = EFFORT[thing.kind] or 300
 		if thing.viaQuest then effort = 0 end
 		if thing.status == "turnin" then effort = -900
-		elseif thing.status == "active" then effort = 150
+		elseif thing.status == "active" then effort = thing.around and 250 or 150
 		elseif thing.rare then effort = effort + 500 end
 		best = math.min(best, effort)
 	end
-	score = score + best
+	score = score + best + (stop.held and HELD or 0)
 	score = score - math.min(#stop.things - 1, 6) * 90
 	score = score - math.min(stop.unlocks, 6) * 70
 	return score
 end
 
+local OTHER_AREA = 250
+local function Elsewhere(report, stop, here)
+	return here and stop.point and E.AreaOf(report.place, E.World(stop.point)) ~= here and OTHER_AREA or 0
+end
 function E.Hidden(thing) return ns.char.hidden and ns.char.hidden[thing.key] end
 
 local function ByScore(a, b)
@@ -1483,6 +1746,20 @@ function E.Stops(report, from)
 			if thing.o.key == "questID" then stop.unlocks = stop.unlocks + (unlocks[thing.o.questID] or 0) end
 		end
 	end
+	local sides = {}
+	for _, stop in ipairs(stops) do
+		local lead = stop.lead
+		local quest = lead.status == "active" and (lead.viaQuest or lead.o.key == "questID" and lead.o)
+		if quest then
+			local points = OnTheSide(report.place, quest, true)
+			stop.fields = Fields(report.place, quest)
+			if points then
+				stop.side, stop.points, lead.several = true, points, true
+				sides[#sides + 1] = stop
+			end
+		end
+	end
+	local here = not report.place.instance and E.AreaOf(report.place, from)
 	for index, stop in ipairs(stops) do
 		ns.Breathe()
 		-- (a dungeon only has a position for its entrance: no use once inside)
@@ -1490,8 +1767,19 @@ function E.Stops(report, from)
 		stop.point, stop.distance = E.Nearest(stop.points, from)
 		-- some quests of a zone start somewhere else, and a finished one can belong anywhere
 		stop.away = not report.place.instance and (stop.lead.elsewhere or stop.point and PlaceOf(stop.point[1]) ~= report.place.id) and true or false
-		stop.score = report.place.instance and index or Score(stop)
 		stop.place = report.place
+	end
+	for _, stop in ipairs(sides) do
+		ns.Breathe()
+		local ground = Ground(stop.points)
+		for _, other in ipairs(stops) do
+			local world = not other.side and not other.away and not other.lead.around and not ns.session.skipped[other.key] and other.point and E.World(other.point)
+			if world and OnGround(ground, world) then stop.held = true break end
+		end
+	end
+	for index, stop in ipairs(stops) do
+		-- first what is in the area you are in
+		stop.score = (report.place.instance and index or Score(stop)) + Elsewhere(report, stop, here)
 	end
 	table.sort(stops, ByScore)
 	return stops
@@ -1513,7 +1801,6 @@ end
 ---------------------------------------------------------------------------
 local MAX_NODES, MAX_SPOTS, DEEP = 220, 8, 3
 local planRank = {} -- where every step was in the last plan: the next one starts from there, so it stays steady
-function E.ForgetPlan() planRank = {} end
 local function Gap(a, b) return math.sqrt((a[2] - b[2]) ^ 2 + (a[3] - b[3]) ^ 2) end
 
 local function PlanNodes(report, stops, from)
@@ -1540,9 +1827,12 @@ local function PlanNodes(report, stops, from)
 	local function Ahead(quest, node, started)
 		local id, last = quest.questID, node
 		if not started then
-			local place = ObjectivePlace(quest, {})
-			local points = place and place.points or Q.Objective(id)
-			last = Node({ "o" .. id }, Spots(points), { last }) or last
+			local side = OnTheSide(report.place, quest)
+			local place = not side and ObjectivePlace(quest, {})
+			local points = side or place and place.points or Q.Objective(id)
+			local node = Node({ "o" .. id }, Spots(points), { last })
+			if node and side then node.side = side end
+			last = node or last
 		end
 		local finish, kind, target = {}, Q.TurnIn(id)
 		if kind then UsePlace(finish, kind, target)
@@ -1561,6 +1851,7 @@ local function PlanNodes(report, stops, from)
 		local node = Node({}, Spots(stop.points))
 		if node then
 			node.stop = stop
+			if stop.side then node.side = stop.points end
 			for _, thing in ipairs(stop.things) do
 				local quest = thing.viaQuest or thing.o.key == "questID" and thing.o
 				local id = quest and quest.questID
@@ -1783,6 +2074,259 @@ local function BestWalk(nodes, from, fixed)
 	return best
 end
 
+-- Nobody walks back for what they left behind, so an area is cleared before going to the next: everything that can be
+-- done there, also what opens on the way, and handing it in. "nodes" is the shortest walk through the whole zone: it
+-- says where to go next when an area is empty.
+local ERRAND, BESIDE, NEARER = 700, 200, 250 -- yards
+local clearing, before -- the area we are in the middle of, and the one before it
+function E.ForgetPlan() planRank, clearing, before = {}, nil, nil end
+local function AreaByArea(report, nodes, from, fixed)
+	local placed, seq, here = {}, {}, from
+	for _, node in ipairs(nodes) do
+		-- (where most of it is: one enemy across the line doesn't make it something of that area)
+		local count, most = {}, 0
+		for _, world in ipairs(node.spots) do
+			local area = E.AreaOf(report.place, world) or 0
+			count[area] = (count[area] or 0) + 1
+			most = math.max(most, count[area])
+		end
+		node.areas, node.leads = {}, nil
+		for area, number in pairs(count) do if number * 2 >= most then node.areas[area] = true end end
+	end
+	-- what waits for something on the side can't be what that waits for
+	local follows, changed = {}, true
+	while changed do
+		changed = false
+		for _, node in ipairs(nodes) do
+			for _, need in ipairs(not follows[node] and node.after or {}) do
+				if need.side or follows[need] then follows[node], changed = true, true break end
+			end
+		end
+	end
+	for _, node in ipairs(nodes) do
+		if node.side then
+			ns.Breathe()
+			local ground, count, total = Ground(node.side), {}, 0
+			node.field, node.waits = {}, {}
+			for _, point in ipairs(node.side) do
+				local world = PlaceOf(point[1]) == report.place.id and E.World(point)
+				if world and world[1] == from[1] then
+					local area = E.AreaOf(report.place, world) or 0
+					node.field[#node.field + 1] = world
+					count[area], total = (count[area] or 0) + 1, total + 1
+				end
+			end
+			for area, number in pairs(count) do if number >= total * 0.05 then node.areas[area] = true end end
+			for _, other in ipairs(nodes) do
+				local near = not other.side and not follows[other] and not (other.stop and other.stop.lead.around)
+				if near then
+					near = false
+					for _, world in ipairs(other.spots) do near = near or OnGround(ground, world) end
+				end
+				if near then node.waits[#node.waits + 1] = other end
+			end
+		end
+	end
+	local function Held(node, inside)
+		for _, other in ipairs(node.waits or {}) do if not placed[other] and not (inside and inside[other]) then return true end end
+		return false
+	end
+	-- objectives of a quest that is handed in elsewhere: where to
+	for _, node in ipairs(nodes) do
+		for _, need in ipairs(node.after) do
+			if (need.tags[1] or ""):sub(1, 1) == "o" then
+				need.leads = need.leads or {}
+				for area in pairs(node.areas) do need.leads[area] = true end
+			end
+		end
+	end
+	-- what can be done in an area without leaving it. First what belongs to it; quests of another place, or that nobody
+	-- has a spot for, and what they lead to, come last
+	local function Doable(area)
+		local list, inside, late = {}, {}, {}
+		local more = true
+		while more do
+			more = false
+			for _, node in ipairs(nodes) do
+				if not placed[node] and not inside[node] and node.areas[area] then
+					local free, after = not Held(node, inside), node.side and true or node.stop and node.stop.lead.around or node.leads and not node.leads[area] or false
+					for _, need in ipairs(node.after) do
+						free = free and (placed[need] or inside[need])
+						after = after or late[need]
+					end
+					if free then
+						inside[node], late[node], more = true, after, true
+						list[#list + 1] = node
+					end
+				end
+			end
+		end
+		return list, late
+	end
+	local function Clear(area)
+		local list, late = Doable(area)
+		for _, wanted in ipairs({ false, true }) do
+			ns.Breathe()
+			local part, copyOf, first = {}, {}, nil
+			for _, node in ipairs(list) do
+				if (late[node] or false) == wanted then
+					local copy = { tags = node.tags, stop = node.stop, spots = {}, after = {} }
+					for _, world in ipairs(node.field or node.spots) do
+						if #copy.spots < MAX_SPOTS and (E.AreaOf(report.place, world) or 0) == area then copy.spots[#copy.spots + 1] = world end
+					end
+					copy.spot = copy.spots[1]
+					for _, need in ipairs(node.after) do copy.after[#copy.after + 1] = copyOf[need] end
+					copyOf[node] = copy
+					part[#part + 1] = copy
+					if node == fixed then first = copy end
+				end
+			end
+			if #part > 0 then
+				for _, copy in ipairs(BestWalk(part, here, first)) do
+					seq[#seq + 1] = copy
+					here = copy.spot
+				end
+			end
+		end
+		for _, node in ipairs(list) do placed[node] = true end
+		return #list > 0
+	end
+	-- a quest that sends you a little way out and back here still belongs to this area
+	local function Errands(area)
+		local needed, list = {}, {}
+		local function Need(node)
+			for _, need in ipairs(node.after) do
+				if not placed[need] and not needed[need] then
+					needed[need] = true
+					Need(need)
+				end
+			end
+		end
+		for _, node in ipairs(nodes) do if not placed[node] and node.areas[area] then Need(node) end end
+		-- (one trip for all there is to do for it in the same direction)
+		local trips = {}
+		for _, node in ipairs(nodes) do
+			local free = needed[node] and not node.areas[area] and not Held(node)
+			for _, need in ipairs(free and node.after or {}) do free = free and placed[need] end
+			if free then
+				list[#list + 1] = node
+				for _, center in ipairs(Areas(report.place)) do
+					for _, world in ipairs(center.id == area and node.spots or {}) do
+						if Gap(center.world, world) <= ERRAND then trips[E.AreaOf(report.place, world) or 0] = true end
+					end
+				end
+			end
+		end
+		for i = #list, 1, -1 do
+			local along = false
+			for there in pairs(list[i].areas) do along = along or trips[there] end
+			if not along then table.remove(list, i) end
+		end
+		-- and on such a trip what lies next to the way: a rare, a spot to explore, a quest you have. (no new quests: they
+		-- belong to the next area)
+		for i = 1, #list do
+			for _, node in ipairs(nodes) do
+				local lead = node.stop and node.stop.lead
+				local free = lead and not node.side and not placed[node] and not needed[node] and not node.areas[area] and not lead.around
+					and (lead.status == "active" or lead.status == "turnin" or lead.kind ~= "quest" and not lead.viaQuest)
+				for _, need in ipairs(free and node.after or {}) do free = free and placed[need] end
+				for _, world in ipairs(free and node.spots or {}) do
+					if not needed[node] and Gap(world, list[i].spot) <= BESIDE then
+						needed[node] = true
+						list[#list + 1] = node
+					end
+				end
+			end
+		end
+		return list
+	end
+	local function Run(list)
+		local part, first = {}, nil
+		for _, node in ipairs(list) do
+			local copy = { tags = node.tags, stop = node.stop, spots = node.spots, spot = node.spot, after = {} }
+			part[#part + 1] = copy
+			placed[node] = true
+			if node == fixed then first = copy end
+		end
+		for _, copy in ipairs(BestWalk(part, here, first)) do
+			seq[#seq + 1] = copy
+			here = copy.spot
+		end
+	end
+	local function Closest(list)
+		local closest = math.huge
+		for _, node in ipairs(list) do for _, world in ipairs(node.spots) do closest = math.min(closest, Gap(from, world)) end end
+		return closest
+	end
+	-- where to begin: where we were busy. An area we just emptied and are still in goes first when something opened there
+	-- (across the border you are in none of them)
+	local map = ns.Num(C_Map.GetBestMapForUnit("player"))
+	local at = (not map or PlaceOf(map) == report.place.id) and (E.AreaOf(report.place, from) or 0) or -1
+	-- how much an area calls: something to hand in, a quest you are on, anything else; and how far its closest one is
+	local function Call(area)
+		if not area then return 0, math.huge end
+		local list, call = Doable(area), 0
+		for _, node in ipairs(list) do
+			for _, thing in ipairs(node.stop and node.stop.things or {}) do
+				call = math.max(call, thing.status == "turnin" and 3 or thing.status == "active" and 2 or 1)
+			end
+		end
+		return call, Closest(list)
+	end
+	local start
+	local call, distance = Call(at)
+	local errands = clearing and #Errands(clearing) > 0
+	local old, far = Call(clearing)
+	if errands then old = math.max(old, 2) end
+	if clearing == at or (call == 0 and not errands and old == 0) then start = (call > 0 or errands) and at or nil
+	elseif call == 0 then start = clearing
+	elseif old == 0 or at == before then start = at
+	-- out on a trip for the area we were busy with: only something to hand in here comes first
+	elseif errands then start = call == 3 and old < 3 and at or clearing
+	-- where you are goes first: no walking away from what is right here
+	else start = (call > old or call == old and distance < far - NEARER) and at or clearing end
+	ns.char.lastRoute = { areas = #Areas(report.place), at = at, was = clearing, start = start, call = call, old = old, errands = errands or nil, x = math.floor(from[3]), y = math.floor(from[2]) }
+	local begun, length
+	while #seq < #nodes do
+		if start then
+			begun = begun or start
+			local errands = Errands(start)
+			-- already on the way for one: the others out there first, then back with all of them
+			if #seq == 0 and #errands > 0 and at ~= start and Closest(errands) < Closest((Doable(start))) then Run(errands) end
+			Clear(start)
+			errands = Errands(start)
+			while #errands > 0 do
+				Run(errands)
+				Clear(start)
+				errands = Errands(start)
+			end
+		end
+		-- then where the walk through the whole zone goes next
+		start = nil
+		for _, node in ipairs(nodes) do
+			local free = not placed[node] and not Held(node)
+			for _, need in ipairs(free and node.after or {}) do free = free and placed[need] end
+			if free then
+				-- (the area it belongs to, which needn't be where its closest spot is)
+				start = E.AreaOf(report.place, node.spot) or 0
+				local least
+				for _, world in ipairs(node.field or {}) do
+					local area, distance = E.AreaOf(report.place, world) or 0, Gap(here, world)
+					if node.areas[area] and (not least or distance < least) then start, least = area, distance end
+				end
+				if not node.areas[start] then start = next(node.areas) end
+				break
+			end
+		end
+		-- nothing left, or no way on: never go round in circles
+		if not start or #seq == length then break end
+		length = #seq
+	end
+	for i = 1, math.min(6, #seq) do ns.char.lastRoute[i] = seq[i].tags[1] end
+	if begun and begun ~= clearing then clearing, before = begun, clearing end
+	return seq
+end
+
 function E.Route(report, stops, from, first)
 	local open, route, rest = {}, {}, {}
 	for _, stop in ipairs(stops) do
@@ -1791,7 +2335,7 @@ function E.Route(report, stops, from, first)
 	end
 	local nodes, fixed = PlanNodes(report, open, from), nil
 	for _, node in ipairs(nodes) do if first and node.stop and node.stop.key == first then fixed = node end end
-	local seq = BestWalk(nodes, from, fixed)
+	local seq = AreaByArea(report, BestWalk(nodes, from, fixed), from, fixed)
 	planRank = {}
 	for index, node in ipairs(seq) do
 		for _, tag in ipairs(node.tags) do planRank[tag] = planRank[tag] or index end
@@ -1964,7 +2508,8 @@ local function ChooseTarget(samePlace)
 		end
 		for _, stop in ipairs(list) do
 			if stop.key == old.key and not Skipped(stop) and (E.pinned or samePlace or tour) then
-				if not E.pinned and first and not tour then
+				if not E.pinned and first and tour then stop = first
+				elseif not E.pinned and first then
 					local handIn = first.lead.status == "turnin" and stop.lead.status ~= "turnin"
 					if handIn or first.score < stop.score - CLEARLY_BETTER then stop = first end
 				end
@@ -2078,6 +2623,7 @@ ns.On("FAILED", function(name)
 end)
 -- Keeps distances and order right while walking, without looking through ATT again
 local lastFollowed
+local lastArea
 function E.Follow()
 	local report = E.here
 	if not report or report.place.instance or ns.JobRunning("here") then return end
@@ -2085,9 +2631,13 @@ function E.Follow()
 	if not me then return end
 	if lastFollowed and lastFollowed[1] == me[1] and (lastFollowed[2] - me[2]) ^ 2 + (lastFollowed[3] - me[3]) ^ 2 < 225 then return end
 	lastFollowed = me
+	local here = E.AreaOf(report.place, me)
+	-- another area: the route looks again at what goes first
+	if E.OnTour() and lastArea and here ~= lastArea then ns.Changed(0.5) end
+	lastArea = here
 	for _, stop in ipairs(E.stops) do
 		stop.point, stop.distance = E.Nearest(stop.points, me)
-		stop.score = Score(stop)
+		stop.score = Score(stop) + Elsewhere(report, stop, here)
 	end
 	for _, stop in ipairs(not E.OnTour() and E.tourStops or {}) do stop.point, stop.distance = E.Nearest(stop.points, me) end
 	-- (a route keeps its order until a step is done)
@@ -2186,6 +2736,108 @@ function E.IsTarget(stop)
 	return false
 end
 E.First = FirstStop
+-- The steps the arrow goes through, in order, and which of them it is at (0: one picked by hand that is not among them)
+function E.Upcoming()
+	local steps, at = {}, 0
+	if E.Tour() then steps = TourSteps()
+	else for _, stop in ipairs(E.stops or {}) do if not Skipped(stop) then steps[#steps + 1] = stop end end end
+	for index, stop in ipairs(steps) do
+		if at == 0 and E.IsTarget(stop) then at = index end
+	end
+	return steps, at
+end
+-- What else can be done where you stand: what you are already doing first, then the closest
+local NEARBY, STILL_NEARBY = 100, 130 -- yards; a little further before it goes again, so the list stays calm
+local wasNear = {}
+function E.Nearby()
+	local near, now = {}, {}
+	for _, stop in ipairs(E.stops or {}) do
+		if stop.distance and stop.distance <= (wasNear[stop.key] and STILL_NEARBY or NEARBY) and (not Skipped(stop) or stop.lead.status == "active") and not E.IsTarget(stop) then
+			near[#near + 1] = stop
+			now[stop.key] = true
+		end
+	end
+	wasNear = now
+	local function Rank(stop) return stop.side and 0 or stop.lead.status == "turnin" and 1 or stop.lead.status == "active" and 2 or 3 end
+	table.sort(near, function(a, b)
+		local left, right = Rank(a), Rank(b)
+		if left ~= right then return left < right end
+		if left == 3 and a.distance ~= b.distance then return a.distance < b.distance end
+		return a.key < b.key
+	end)
+	return near
+end
+-- What there is to do for it where you are, in a few lines: { text = "3/4 Intact Makrura Eye", from = "Makrura Clacker" }
+-- all: also what is somewhere else
+local HERE_LINES = 2
+function E.HereLines(stop, all)
+	local lead, lines, late = stop.lead, {}, {}
+	if lead.status == "active" then
+		local quest, me = lead.viaQuest or lead.o, E.PlayerWorld()
+		local ok, objectives = pcall(C_QuestLog.GetQuestObjectives, quest.questID)
+		objectives = ok and type(objectives) == "table" and objectives or {}
+		for index, objective in ipairs(objectives) do
+			local text = not objective.finished and ns.Text(objective.text)
+			if text and text ~= "" then
+				local field, whose, least
+				for _, one in ipairs(stop.fields or {}) do if one.index == index then field = one end end
+				for at, point in ipairs(field and field.points or {}) do
+					local distance = E.Distance(me, point)
+					if distance and distance <= STILL_NEARBY and (not least or distance < least) then whose, least = field.whose[at], distance end
+				end
+				local kind, id = (whose or ""):match("^(%a)(%d+)$")
+				local who = kind and ns.Text((kind == "n" and E.NPCName or E.ObjectName)(tonumber(id)))
+				-- ("Taillasher Egg" from "Taillasher Eggs" says nothing new)
+				if who and text:lower():find((who:lower():gsub("s$", "")), 1, true) then who = nil end
+				-- (what is somewhere else is only told when nothing is known to be here)
+				local list = (all or least or not field or #field.points == 0) and lines or late
+				list[#list + 1] = { text = text, from = who }
+			end
+		end
+		if #lines == 0 then lines = late end
+	else
+		local title, names, turnins = E.Instruction(stop):lower(), {}, 0
+		for _, thing in ipairs(stop.things) do if thing.status == "turnin" then turnins = turnins + 1 end end
+		for _, good in ipairs(E.Goods(stop)) do if not title:find(good.name:lower(), 1, true) then names[#names + 1] = good.name end end
+		local label = turnins == #stop.things and "Hand in" or turnins > 0 and "Hand in and pick up" or lead.startItem and "Starts"
+			or (lead.kind == "quest" or lead.viaQuest) and "Pick up" or lead.verb == "Buy from" and "Buy" or lead.verb == "Learn from" and "Learn"
+			or lead.verb == "Open" and "Can hold" or lead.verb == "Defeat" and (lead.rare and "Rare, can drop" or "Can drop") or nil
+		if #names > 0 then
+			-- never "and 1 more": then there is room for that one too
+			local count = #names <= 3 and #names or 2
+			lines[1] = { label = label and label .. ": " or nil, text = table.concat(names, ", ", 1, count) .. (#names > count and " and " .. (#names - count) .. " more" or "") }
+		end
+	end
+	if not all and #lines > HERE_LINES + 1 then
+		local left = #lines - HERE_LINES
+		for i = #lines, HERE_LINES + 1, -1 do lines[i] = nil end
+		lines[HERE_LINES + 1] = { label = "and " .. left .. " more", text = "" }
+	end
+	return lines
+end
+local function LogIndex(id)
+	if C_QuestLog.GetLogIndexForQuestID then return ns.Num(C_QuestLog.GetLogIndexForQuestID(id)) end
+	for index = 1, C_QuestLog.GetNumQuestLogEntries and C_QuestLog.GetNumQuestLogEntries() or 0 do
+		local info = C_QuestLog.GetInfo(index)
+		if info and not info.isHeader and ns.Num(info.questID) == id then return index end
+	end
+end
+E.LogIndex = LogIndex
+-- The item the game lets you use for a quest of this step: id, picture, charges and the quest
+function E.QuestItem(stop)
+	if not GetQuestLogSpecialItemInfo then return nil end
+	for _, thing in ipairs({ stop.lead, unpack(stop.things) }) do
+		local quest = thing.viaQuest or thing.kind == "quest" and thing.o
+		local id = quest and (thing.status == "active" or thing.status == "turnin") and quest.questID
+		local index = id and LogIndex(id)
+		if index and index > 0 then
+			local ok, link, icon, charges, whenDone = pcall(GetQuestLogSpecialItemInfo, index)
+			link = ok and ns.Text(link)
+			local item = link and tonumber(link:match("item:(%d+)"))
+			if item and (thing.status == "active" or whenDone) then return { id = item, icon = icon, charges = ns.Num(charges), quest = id } end
+		end
+	end
+end
 function E.SetTarget(stop)
 	E.target, E.pinned = stop, stop ~= nil
 	if stop then
@@ -2196,8 +2848,39 @@ function E.SetTarget(stop)
 	end
 	ns.Fire("TARGET")
 end
+-- The last step that was skipped and could still be done
+function E.LastSkipped()
+	local order = ns.session.skipOrder or {}
+	for i = #order, 1, -1 do
+		if ns.session.skipped[order[i]] then
+			for _, list in ipairs({ E.tourStops or {}, E.stops or {} }) do
+				for _, stop in ipairs(list) do if stop.key == order[i] then return stop end end
+			end
+		end
+	end
+end
+function E.UndoSkip()
+	local stop = E.LastSkipped()
+	if not stop then return end
+	E.SetTarget(stop)
+	ns.Fire("UPDATED")
+end
+-- Any step: the one the arrow is on, or one further on
+function E.Skip(stop)
+	if E.IsTarget(stop) then return E.SkipTarget() end
+	ns.session.skipped[stop.key] = true
+	ns.session.skipOrder = ns.session.skipOrder or {}
+	table.insert(ns.session.skipOrder, stop.key)
+	Number(E.tourStops)
+	ns.Fire("TARGET")
+	ns.Fire("UPDATED")
+end
 function E.SkipTarget()
-	if E.target then ns.session.skipped[E.target.key] = true end
+	if E.target then
+		ns.session.skipped[E.target.key] = true
+		ns.session.skipOrder = ns.session.skipOrder or {}
+		table.insert(ns.session.skipOrder, E.target.key)
+	end
 	E.target, E.pinned = nil, false
 	local nextUp = FirstStop()
 	if not nextUp and next(ns.session.skipped) then
@@ -2275,6 +2958,55 @@ function E.Instruction(stop)
 		return "Get " .. (E.Name(lead.o))
 	end
 	return lead.verb .. " " .. who .. (lead.several and count >= 1 and " (or similar)" or "")
+end
+-- The same in two parts, for the steps on screen: what kind of thing to do, and with whom or what
+function E.Task(stop)
+	local lead = stop.lead
+	local who = stop.who or lead.who
+	local quest = lead.kind == "quest" or lead.viaQuest
+	if lead.kind == "explore" then return "explore", (E.Name(lead.o)) end
+	if lead.status == "turnin" then return "turnin", who or "the quest giver" end
+	if lead.status == "active" then return "active", (E.Name(lead.viaQuest or lead.o)) end
+	if lead.instance then return "kill", who or "enemies" end
+	if lead.startItem then
+		local name = C_Item and C_Item.GetItemNameByID and ns.Text(C_Item.GetItemNameByID(lead.startItem))
+		return "find", name or "the item that starts the quest"
+	end
+	if quest then return "quest", who or (E.Name(lead.viaQuest or lead.o)) end
+	if lead.kind == "flight" then return "flight", who or (E.Name(lead.o)) end
+	if not who then return "find", (E.Name(lead.o)) end
+	if lead.verb == "Buy from" then return "buy", who end
+	if lead.verb == "Learn from" then return "learn", who end
+	if lead.verb == "Open" then return "open", who end
+	if lead.verb == "Defeat" then return lead.rare and "rare" or "kill", who .. (lead.several and " (or similar)" or "") end
+	return "other", E.Instruction(stop)
+end
+-- What it gets you, the most special first, and in words: "Appearance", "3 recipes", "Mount and more". Nil when the step itself is what counts: a
+-- quest, a place to discover, a flight path.
+local REWARDS = { special = 1, title = 2, achievement = 3, reputation = 4, recipe = 5, look = 6, other = 7 }
+function E.Rewards(stop)
+	local rewards = {}
+	for index, thing in ipairs(stop.things) do if REWARDS[thing.kind] then rewards[#rewards + 1] = { thing = thing, at = REWARDS[thing.kind] * 1000 + index } end end
+	table.sort(rewards, function(a, b) return a.at < b.at end)
+	for index, reward in ipairs(rewards) do rewards[index] = reward.thing end
+	return rewards
+end
+function E.Reward(stop)
+	local best, kinds, count = nil, 0, {}
+	for _, thing in ipairs(stop.things) do
+		local kind = thing.kind
+		if REWARDS[kind] then
+			if not count[kind] then kinds = kinds + 1 end
+			count[kind] = (count[kind] or 0) + 1
+			if not best or REWARDS[kind] < REWARDS[best.kind] then best = thing end
+		end
+	end
+	if not best then return nil end
+	local kind, o = best.kind, best.o
+	local text = kind == "special" and (o.mountID and "Mount" or o.speciesID and "Pet" or o.toyID and "Toy") or kind == "other" and "Something else" or KIND_LABEL[kind]
+	if kinds > 1 then return text .. " and more" end
+	if count[kind] == 1 then return text end
+	return count[kind] .. " " .. E.KIND_PLURAL[kind]:lower():gsub("pvp", "PvP"):gsub("everything else", "other things")
 end
 -- Where an item that starts a quest comes from
 function E.Source(thing)
@@ -2369,6 +3101,7 @@ function E.Lines(stop, brief)
 	local task = quest and quests == 1 and lead.status ~= "active" and lead.status ~= "turnin" and ns.Text(Q.Task(quest.questID))
 	if task and task ~= "" and (brief or ns.db.task) then Say(Clip(task), "Then: ") end
 	if (stop.unlocks or 0) > 0 then Say("Opens " .. stop.unlocks .. (stop.unlocks == 1 and " more quest." or " more quests.")) end
+	if stop.held and not E.IsTarget(stop) then Say("What it needs is all over this zone, so it can wait.") end
 	if lead.needed then Say("Needed for " .. (E.Name(lead.needed)) .. ", which is new for your account.") end
 	local hint = not brief and ns.db.hints and (ns.Text(Read(lead.o, "description")) or lead.viaQuest and ns.Text(Read(lead.viaQuest, "description")))
 	if hint and hint ~= "" then Say(Clip(hint)) end
