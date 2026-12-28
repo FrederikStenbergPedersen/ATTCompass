@@ -203,6 +203,7 @@ events:SetScript("OnEvent", function(_, event, arg)
 		Defaults(ns.db, DEFAULTS)
 		ns.db.again, ns.db.mapLine, ns.char.own, ns.char.onlyNew = nil, nil, nil, nil -- (choices of test versions)
 		ns.char.hidden = ns.char.hidden or {}
+		ns.char.leftOut = ns.char.leftOut or {} -- { [group] = true }, see E.GROUPS
 		ns.char.side, ns.db.lookAhead = nil, nil -- (from test versions)
 		if ns.char.tour then ns.char.tour.done = nil end
 		ns.db.progressScale, ns.db.progressPoint = nil, nil -- (the bar is part of the steps now)
@@ -251,7 +252,7 @@ local OPTIONS = {
 	{ "count", "How many steps", "How many you see at once. Scroll for the rest.", "nearby", "listRows" },
 	{ "size", "Size of the steps", "The boxes and the steps below them.", "nearby", "listScale" },
 	{ "arrowText", "Show the details", "Which quest to pick up, what to buy, what is still missing. In the boxes, or below the arrow when the steps are hidden." },
-	{ "task", "Say what a quest will ask of you", "For your step: also shows what comes after picking up the quest. Needs Questie.", "arrowText" },
+	{ "task", "Say what a quest will ask of you", "For a quest you are about to take: also shows what it is about. Needs Questie.", "arrowText" },
 	{ "hints", "Show hints from ALL THE THINGS", "For your step: what ATT adds about how to find or do something, when it has a hint.", "arrowText" },
 	{ "head", "Maps" },
 	{ "mapPins", "Show steps on the world map", "Every step of \"What's next\". Click one to be guided there." },

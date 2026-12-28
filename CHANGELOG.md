@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.15.0
+
+- Leave whole groups out of your steps: PvP, Waylaid Crates and writs, or dungeon quests. Right-click a step or the arrow and choose "Show in the steps". A line below the steps tells you what is left out here, and you can click it to choose again. It only changes the steps, the arrow, the route and the map: everything still counts, and stays under "Everything here". Each character has its own choice.
+- "Never show this step" in the same menu hides a single step for good. You can bring it back on the "Hidden" tab.
+- You are no longer sent to quests you can't take yet. ATT doesn't always say that another quest comes first, like for The Hermit Tanner, Trouble in the Valley and Unwelcome Guests in the Barrens. With Questie installed, Compass now fills those gaps.
+- Quests that start from an item no longer lead you to whoever you hand them in to. That was the case for all Craftsman's Writs. If the item is for sale but you need a better standing first, like for Sign Me Up!, it says so.
+- A quest you are about to take no longer says "Then: ...", as if you had to do it right away. It now says what the quest is about, and if you do it in another zone, it tells you which one, so you only pick it up for now.
+
 ## 0.14.0
 
 - Less running: Compass now makes several routes through a zone and takes the shortest one. The arrow never waits for this. It happens in the background, a moment after a step is done, and your current step stays the same.

@@ -252,6 +252,44 @@ function Q.Dropper(item)
 		if ok and type(ids) == "table" and ids[1] then return source[2], ids[1], #ids > 1 end
 	end
 end
+-- What comes before a quest, for when ATT doesn't say: quests, and how many of them it takes
+local beforeCache = {}
+function Q.Before(questID)
+	local db = QuestieModule("QuestieDB")
+	if not db then return nil end
+	local known = beforeCache[questID]
+	if known == nil then
+		known = false
+		for _, field in ipairs({ "preQuestGroup", "preQuestSingle" }) do
+			local ok, ids = pcall(db.QueryQuestSingle, questID, field)
+			local list = {}
+			for _, id in pairs(ok and type(ids) == "table" and ids or {}) do if type(id) == "number" and id > 0 and id ~= questID then list[#list + 1] = id end end
+			if #list > 0 then
+				-- (all of a group, any one of the others)
+				known = { list = list, need = field == "preQuestGroup" and #list or 1 }
+				break
+			end
+		end
+		beforeCache[questID] = known
+	end
+	if known then return known.list, known.need end
+end
+-- Whether only an item starts a quest, and ATT's NPC is who takes it when it is done (one, many: what ATT names)
+function Q.OnlyItem(questID, one, many)
+	local db = QuestieModule("QuestieDB")
+	if not db then return false end
+	local ok, starters = pcall(db.QueryQuestSingle, questID, "startedBy")
+	if not ok or type(starters) ~= "table" then return false end
+	local function Some(list) return type(list) == "table" and next(list) ~= nil end
+	if not Some(starters[3]) or Some(starters[1]) or Some(starters[2]) then return false end
+	local read, finishers = pcall(db.QueryQuestSingle, questID, "finishedBy")
+	for _, npc in ns.att.EachID(one, many) do
+		for _, id in pairs(read and type(finishers) == "table" and type(finishers[1]) == "table" and finishers[1] or {}) do
+			if id == npc then return true end
+		end
+	end
+	return false
+end
 -- What a quest will ask of you, before you have it
 function Q.Task(questID)
 	local db = QuestieModule("QuestieDB")
@@ -437,10 +475,17 @@ local function FindQuest(id)
 	return ns.att.SearchForObject("questID", id, "key") or ns.att.SearchForObject("questID", id, "field")
 end
 
+-- What comes before a quest, and how many of those it takes (nil: all)
+local function Before(quest)
+	local one, many, need = quest.sourceQuest, quest.sourceQuests, quest.sqreq
+	if not one and not many and quest.questID then many, need = Q.Before(quest.questID) end
+	return one, many, need
+end
 -- Quests which still have to be done before this one is offered
 function E.Missing(quest)
 	local missing, count = {}, 0
-	for _, id in IDs(quest.sourceQuest, quest.sourceQuests) do
+	local one, many, need = Before(quest)
+	for _, id in IDs(one, many) do
 		count = count + 1
 		if not Done(id) then
 			local source = FindQuest(id)
@@ -451,7 +496,7 @@ function E.Missing(quest)
 			end
 		end
 	end
-	if count - #missing >= (quest.sqreq or count) then return {} end
+	if count - #missing >= (need or count) then return {} end
 	return missing
 end
 -- The chain up to this quest: first step to take now, ..., the quest itself
@@ -1061,19 +1106,22 @@ PlaceQuest = function(thing, quest, depth, open)
 		return
 	end
 	thing.verb = thing.verb or "Pick up from"
-	for _, npc in IDs(quest.qg, quest.qgs) do
-		thing.whoKey, thing.whoKind, thing.whoID, thing.who = "n" .. npc, "n", npc, E.NPCName(npc)
-		break
+	local looted = (quest.qs or quest.qss) and (Q.OnlyItem(id, quest.qg, quest.qgs) or Q.OnlyItem(id, quest.cr, quest.crs))
+	if not looted then
+		for _, npc in IDs(quest.qg, quest.qgs) do
+			thing.whoKey, thing.whoKind, thing.whoID, thing.who = "n" .. npc, "n", npc, E.NPCName(npc)
+			break
+		end
+		thing.points = CoordPoints(quest.coords)
+		if thing.points and thing.whoKey then return end
+		if thing.whoKey then UsePlace(thing, "n", thing.whoID) return end
+		if UseProviders(thing, quest) then return end
 	end
-	thing.points = CoordPoints(quest.coords)
-	if thing.points and thing.whoKey then return end
-	if thing.whoKey then UsePlace(thing, "n", thing.whoID) return end
-	if UseProviders(thing, quest) then return end
 	-- started by an item: go where the item is
 	for _, item in IDs(quest.qs, quest.qss) do
 		thing.verb, thing.startItem = "Starts from an item:", item
 		-- (ATT often keeps who drops it with the quest)
-		if not thing.who then UseCreatures(thing, quest) end
+		if not thing.who and not looted then UseCreatures(thing, quest) end
 		if thing.points and thing.who then return end
 		for _, source in ipairs(ns.att.SearchForObject("itemID", item, "field", true) or {}) do
 			-- (the quest itself is listed under its starting item too)
@@ -1088,6 +1136,14 @@ PlaceQuest = function(thing, quest, depth, open)
 				if not thing.points and parent and parent.key ~= "questID" and parent.key ~= "mapID" then
 					thing.points = CoordPoints(parent.coords)
 				end
+				-- (some are for sale, and not to everyone)
+				if source.cost then
+					thing.itemSold = true
+					local faction = ReputationNeeded(source)
+					if faction and thing.status == "ready" then
+						thing.status, thing.reason = "rep", "The item that starts it is for sale, but you need a better standing with " .. faction .. "."
+					end
+				end
 				if thing.points and thing.who then return end
 			end
 		end
@@ -1100,6 +1156,7 @@ PlaceQuest = function(thing, quest, depth, open)
 		end
 		if thing.points then return end
 	end
+	if thing.startItem then thing.reason = thing.reason or "Starts from an item you have to find first. Nobody has recorded who drops it." end
 end
 
 -- Ordinary goods: ATT keeps those in one list for the whole game, without who sells them. Questie knows that, and what
@@ -1618,11 +1675,12 @@ end
 local function Open(character, quest)
 	if quest.key ~= "questID" or LevelNeeded(quest) > (character.lvl or 1) then return false end
 	local count, missing = 0, 0
-	for _, id in IDs(quest.sourceQuest, quest.sourceQuests) do
+	local one, many, need = Before(quest)
+	for _, id in IDs(one, many) do
 		count = count + 1
 		if not (character.Quests and character.Quests[id]) then missing = missing + 1 end
 	end
-	return missing == 0 or quest.sqreq and count - missing >= quest.sqreq or false
+	return missing == 0 or need and count - missing >= need or false
 end
 local function ScanTeam(report)
 	local members, order, seen = {}, {}, {}
@@ -1919,6 +1977,47 @@ local function Elsewhere(report, stop, here)
 	return here and stop.point and E.AreaOf(report.place, E.World(stop.point)) ~= here and OTHER_AREA or 0
 end
 function E.Hidden(thing) return ns.char.hidden and ns.char.hidden[thing.key] end
+-- What you can leave out of the steps as a whole. It still counts, and stays in the lists of the window.
+E.GROUPS = { { "pvp", "PvP" }, { "trade", "Waylaid Crates and writs" }, { "dungeon", "Dungeon quests" } }
+local TRADE = -808 -- ATT's header "Trade Logistics" (it has no name of its own there)
+local function GroupOf(thing, place)
+	local pvp = (ns.att.HeaderConstants or {}).PVP
+	local group, depth, dungeon = thing.o, 0, false
+	while group and depth < 25 do
+		depth = depth + 1
+		if group.pvp or group.key == "headerID" and pvp and group.headerID == pvp then return "pvp" end
+		if group.key == "headerID" and group.headerID == TRADE then return "trade" end
+		dungeon = dungeon or group.key == "instanceID"
+		group = group.sourceParent or group.parent
+	end
+	-- (looking at the dungeon itself, its quests are what you are there for)
+	return dungeon and not place.instance and (thing.o.key == "questID" or thing.viaQuest) and "dungeon" or nil
+end
+local function LeftOut(thing, place)
+	local out = ns.char.leftOut
+	if not out or not next(out) then return nil end
+	if thing.group == nil then thing.group = GroupOf(thing, place) or false end
+	return thing.group and out[thing.group] and thing.group or nil
+end
+function E.IsLeftOut(group) return ns.char.leftOut[group] and true or false end
+function E.LeaveOut(group, out)
+	ns.char.leftOut[group] = out and true or nil
+	-- never keep guiding to something that was just left out
+	local target = E.target
+	if out and target and E.here and LeftOut(target.lead, E.here.place) then
+		E.target, E.pinned = nil, false
+		ns.Fire("TARGET")
+	end
+	ns.Changed(0)
+end
+-- The names of what is left out and would have been a step in this place
+function E.LeftOutOf(report)
+	local names = {}
+	for _, group in ipairs(E.GROUPS) do
+		if E.IsLeftOut(group[1]) and report and report.leftOut and report.leftOut[group[1]] then names[#names + 1] = group[2] end
+	end
+	return names
+end
 
 local function ByScore(a, b)
 	if a.score ~= b.score then return a.score < b.score end
@@ -1947,10 +2046,14 @@ function E.Stops(report, from)
 		-- (what is already in the quest log stays a step)
 		thing.leave = again and not thing.needed and thing.status ~= "active" and thing.status ~= "turnin" and not thing.helps or nil
 	end
+	report.leftOut = {}
 	for _, thing in ipairs(report.things) do
 		local inDungeon = report.place.instance and thing.status == "dungeon"
 		local usable = (E.STATUS[thing.status].doable and (thing.points or thing.status == "active" or thing.status == "turnin")) or inDungeon
-		if usable and not thing.leave and ns.db.kinds[thing.kind] ~= false and not E.Hidden(thing) then
+		usable = usable and not thing.leave and ns.db.kinds[thing.kind] ~= false and not E.Hidden(thing)
+		local out = usable and LeftOut(thing, report.place)
+		if out then report.leftOut[out] = (report.leftOut[out] or 0) + 1
+		elseif usable then
 			local key = thing.whoKey
 			if not key then
 				local point = thing.points and thing.points[1]
@@ -2124,7 +2227,7 @@ local function PlanNodes(report, stops, from)
 		local found = {}
 		for _, thing in ipairs(report.things) do
 			local quest = thing.status == "blocked" and thing.o.key == "questID" and thing.o
-			if quest and not taken[quest.questID] and not thing.leave and Wanted("quest") and not E.Hidden(thing) and LevelNeeded(quest) <= level and not ReputationNeeded(quest) then
+			if quest and not taken[quest.questID] and not thing.leave and Wanted("quest") and not E.Hidden(thing) and not LeftOut(thing, report.place) and LevelNeeded(quest) <= level and not ReputationNeeded(quest) then
 				ns.Breathe()
 				local after, ready = {}, true
 				for _, source in ipairs(E.Missing(quest)) do
@@ -3375,7 +3478,7 @@ function E.Reward(stop)
 end
 -- Where an item that starts a quest comes from
 function E.Source(thing)
-	return thing.who and (thing.whoKind == "o" and "Found in " or "Dropped by ") .. thing.who .. (thing.several and " and others like it" or "") or nil
+	return thing.who and (thing.itemSold and "Sold by " or thing.whoKind == "o" and "Found in " or "Dropped by ") .. thing.who .. (thing.several and " and others like it" or "") or nil
 end
 -- The creature to look for, when it is one
 function E.Creature(stop)
@@ -3389,6 +3492,27 @@ local function Clip(text)
 	if #text <= 150 then return text end
 	-- up to the end of a word; the window has all of it
 	return (text:sub(1, 140):gsub("%s+%S*$", "")) .. "..."
+end
+-- Where the objectives of a quest are, when none of what is known about them is in this place: "Ashenvale"
+local function DoneElsewhere(quest, place)
+	if not place or place.instance then return nil end
+	local maps = {}
+	local function Add(points) for _, point in ipairs(points or {}) do maps[point[1]] = true end end
+	for _, child in ipairs(quest.g or {}) do
+		if child.key == "objectiveID" then
+			local spot = { points = CoordPoints(child.coords) }
+			if not UseCreatures(spot, child) then UseProviders(spot, child) end
+			Add(spot.points)
+		elseif child.key == "questID" then Add(CoordPoints(child.coords)) end -- (what it needs comes from there)
+	end
+	Add((Q.Objective(quest.questID)))
+	local name
+	for map in pairs(maps) do
+		local other = E.PlaceForMap(map)
+		if not other or other.id == place.id then return nil end
+		if name and name ~= other.name then name = "other zones" else name = name or other.name end
+	end
+	return name
 end
 -- Exactly what to get or do there: { name, cost } each, for the arrow
 function E.Goods(stop)
@@ -3477,7 +3601,15 @@ function E.Lines(stop, brief)
 	if lead.instance and not (stop.place and stop.place.instance) then Say("Inside " .. (E.Name(lead.instance)) .. ".") end
 	-- one quest to pick up: what it is going to ask
 	local task = quest and quests == 1 and lead.status ~= "active" and lead.status ~= "turnin" and ns.Text(Q.Task(quest.questID))
-	if task and task ~= "" and (brief or ns.db.task) then Say(Clip(task), "Then: ") end
+	-- (not "then": the route goes on with what is close by, and comes to this in its turn)
+	if task and task ~= "" and (brief or ns.db.task) then Say(Clip(task), "The quest: ") end
+	if quest and quests == 1 and lead.status == "ready" then
+		if lead.doneIn == nil then
+			local read, zone = pcall(DoneElsewhere, quest, stop.place or E.here and E.here.place)
+			lead.doneIn = read and zone or false
+		end
+		if lead.doneIn then Say("You do this one in " .. lead.doneIn .. ", so only pick it up for now.") end
+	end
 	if (stop.unlocks or 0) > 0 then Say("Opens " .. stop.unlocks .. (stop.unlocks == 1 and " more quest." or " more quests.")) end
 	if stop.held and not E.IsTarget(stop) then Say("What it needs is all over this zone, so it can wait.") end
 	if lead.needed then Say("Needed for " .. (E.Name(lead.needed)) .. ", which is new for your account.") end

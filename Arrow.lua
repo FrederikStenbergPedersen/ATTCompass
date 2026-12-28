@@ -325,7 +325,7 @@ end)
 -- bar and the steps stay where you put them. The arrow is on its own and only points.
 ---------------------------------------------------------------------------
 local NEAR = 3
-local WIDE, EDGE, BAR, PROGRESS, ROW, GAP = 330, 8, 26, 22, 24, 3
+local WIDE, EDGE, BAR, PROGRESS, ROW, GAP, OUT = 330, 8, 26, 22, 24, 3, 20
 local list
 local function Lines(parts)
 	local text = {}
@@ -392,10 +392,13 @@ local function PaintStep(row, entry)
 	row.reward:SetText(RewardIcons(stop, 16))
 end
 -- How far the zone is, in the bar
-local function PaintProgress()
+local function Report()
 	local tour = E.Tour()
 	-- (on a route through another zone: of that zone, if it is known)
-	local report = not tour and E.here or tour and (tour.id == E.here.place.id and E.here or E.reports[tour.id])
+	return not tour and E.here or tour and (tour.id == E.here.place.id and E.here or E.reports[tour.id]) or nil
+end
+local function PaintProgress()
+	local report = Report()
 	list.progress:SetShown(ns.db.progress and report ~= nil)
 	list.progress.report = report
 	if not list.progress:IsShown() then return 0 end
@@ -415,7 +418,11 @@ local function PaintSteps()
 	list.steps:SetShown(rows > 0)
 	list.fold:SetShown(#data > 0)
 	list.fold.icon:SetTexture(ns.db.listFolded and "Interface\\Buttons\\UI-PlusButton-Up" or "Interface\\Buttons\\UI-MinusButton-Up")
-	list:SetHeight(top + (rows > 0 and rows * ROW + 8 or 0))
+	-- what you left out here, so it isn't forgotten
+	local out = ns.db.listFolded and #data > 0 and {} or E.LeftOutOf(Report())
+	list.out:SetShown(#out > 0)
+	list.out.text:SetText("Left out: " .. table.concat(out, ", "))
+	list:SetHeight(top + (rows > 0 and rows * ROW + 8 or 0) + (#out > 0 and OUT or 0))
 	local number = at > 0 and tour and at or nil
 	if rows == 0 then list.at = nil return number end
 	list.steps:SetPoint("TOPLEFT", 4, -top - 2)
@@ -497,6 +504,26 @@ ns.On("SCALE", function()
 	if list:IsShown() then PaintList() end
 end)
 
+-- Whole groups you can leave out of the steps, in either menu
+local function Groups(menu)
+	for _, group in ipairs(E.GROUPS) do
+		menu:CreateCheckbox(group[2], function(which) return not E.IsLeftOut(which) end, function(which)
+			E.LeaveOut(which, not E.IsLeftOut(which))
+			if MenuResponse then return MenuResponse.Refresh end
+		end, group[1])
+	end
+end
+local function GroupMenu(owner)
+	GameTooltip:Hide()
+	if not (MenuUtil and MenuUtil.CreateContextMenu) then
+		for _, group in ipairs(E.GROUPS) do E.LeaveOut(group[1], false) end
+		return
+	end
+	MenuUtil.CreateContextMenu(owner, function(_, root)
+		root:CreateTitle("Show in the steps")
+		Groups(root)
+	end)
+end
 -- Everything you can do with a step: the game's own menu, nothing on screen until you ask for it
 local function Menu(owner, stop, fromList)
 	GameTooltip:Hide()
@@ -510,6 +537,10 @@ local function Menu(owner, stop, fromList)
 		if stop then
 			if not E.IsTarget(stop) then root:CreateButton("Go here now", function() E.SetTarget(stop) end) end
 			root:CreateButton("Skip this step", function() E.Skip(stop) end)
+			root:CreateButton("Never show this step", function()
+				ns.Print(E.Instruction(stop) .. " is hidden. You can bring it back on the \"Hidden\" tab of /compass.")
+				E.Hide(stop)
+			end)
 			if A.ride and E.target and stop.key == E.target.key then
 				root:CreateButton("Walk there instead", function()
 					ns.session.walk = stop.key
@@ -521,6 +552,7 @@ local function Menu(owner, stop, fromList)
 		if skipped then root:CreateButton("Back to skipped: " .. E.Instruction(skipped), E.UndoSkip) end
 		if spot then root:CreateButton("Show on the map", function() ns.Map.Open(spot, E.Instruction(stop), E.Summary(stop)) end) end
 		root:CreateDivider()
+		Groups(root:CreateButton("Show in the steps"))
 		if fromList then
 			root:CreateButton("Hide the steps", function() ShowList(false) end)
 			if ns.HasOptions() then root:CreateButton("Options...", ns.OpenOptions) end
@@ -700,6 +732,31 @@ function A.MakeList()
 		row.title:SetPoint("RIGHT", row.reward, "LEFT", -6, 0)
 	end, PaintStep)
 	list.steps:SetWidth(WIDE - 26)
+	-- what is left out, below them
+	list.out = CreateFrame("Button", nil, list)
+	list.out:SetSize(WIDE, OUT)
+	list.out:SetPoint("BOTTOMLEFT")
+	list.out.text = T.Text(list.out, "GameFontHighlightSmall", C.dim)
+	list.out.text:SetPoint("LEFT", EDGE, 2)
+	list.out.text:SetWidth(WIDE - 2 * EDGE)
+	list.out:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+	list.out:RegisterForDrag("LeftButton")
+	list.out:SetScript("OnDragStart", Drag)
+	list.out:SetScript("OnDragStop", Drop)
+	list.out:SetScript("OnClick", GroupMenu)
+	list.out:SetScript("OnEnter", function(self)
+		T.Paint(self.text, C.text)
+		GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+		GameTooltip:SetText("Left out of the steps")
+		GameTooltip:AddLine("There is some of this here. It still counts for the bar, and the window has it under \"Everything here\".", 1, 1, 1, true)
+		GameTooltip:AddLine("Click to choose what to show", 0.43, 0.46, 0.52, true)
+		GameTooltip:Show()
+	end)
+	list.out:SetScript("OnLeave", function(self)
+		T.Paint(self.text, C.dim)
+		GameTooltip:Hide()
+	end)
+	list.out:Hide()
 	-- the boxes: your step as large as a title, with a gold edge, the others smaller
 	local function Box(main)
 		local box = CreateFrame("Button", nil, list)

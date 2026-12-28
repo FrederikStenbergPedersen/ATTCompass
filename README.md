@@ -17,13 +17,13 @@ This is an independent addon. It is not made by the ATT team.
 - **Travel help:** when a step is far away, the arrow first leads you to the quickest flight, boat or zeppelin, or says when to use your Hearthstone.
 - **Your goal:** finish everything on this character, or everything on your account. The arrow, the route, the lists and the bars follow it. For your account it also shows which of your characters can do what is left.
 - **The whole game:** lists of everything here, in all zones and dungeons, with what is done and what is still missing, and a search through all of it.
-- **Your way:** skip or hide any step and bring it back later, see your steps on the world map, and choose in the options what is on your screen.
+- **Your way:** skip or hide any step and bring it back later, leave out PvP, Waylaid Crates or dungeon quests as a whole, see your steps on the world map, and choose in the options what is on your screen.
 
 ## Even better with
 
 Compass works on its own. These free addons are optional:
 
-- **[Questie](https://www.curseforge.com/wow/addons/questie):** exact spots for more quests, which vendors sell the ordinary armor and weapons you miss, what a quest will ask of you, and the arrow follows NPCs that walk around.
+- **[Questie](https://www.curseforge.com/wow/addons/questie):** exact spots for more quests, which vendors sell the ordinary armor and weapons you miss, which quest has to come first, what a quest will ask of you, and the arrow follows NPCs that walk around.
 - **[Shortest Path Forever](https://www.curseforge.com/wow/addons/shortest-path-forever):** the arrow leads you around mountains, water and walls instead of straight through them, and routes are planned by how far you really walk.
 
 A welcome window shows you once what they add and whether you have them. You find it again with `/compass addons`.
