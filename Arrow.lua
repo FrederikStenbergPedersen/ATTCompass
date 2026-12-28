@@ -262,7 +262,7 @@ local function PaintProgress()
 	panel.stretch(report.other > 0 and 14 or 0)
 	if report.total == 0 then panel.bar.text:SetText("Nothing to collect here") end
 	local count = 0
-	for _, stop in ipairs(E.stops or {}) do if not stop.away then count = count + 1 end end
+	for _, stop in ipairs(E.stops or {}) do if not stop.away and not ns.session.skipped[stop.key] then count = count + 1 end end
 	local stop, tour = E.target or E.First(), E.Tour()
 	if tour and E.tourStops then
 		local left = E.TourLeft()
@@ -317,6 +317,10 @@ ns.On("LOADED", function()
 				local color = part.have >= mine and C.green or C.text
 				GameTooltip:AddDoubleLine(E.KIND_PLURAL[kind], part.have .. " of " .. mine .. (part.other > 0 and "  " .. T.Hex(C.faint) .. "+" .. part.other .. " others|r" or ""), 1, 1, 1, color[1], color[2], color[3])
 			end
+		end
+		if E.overall then
+			GameTooltip:AddLine(" ")
+			GameTooltip:AddDoubleLine("Everything in the game", E.Percent(E.overall), 1, 0.82, 0, 1, 1, 1)
 		end
 		GameTooltip:AddLine("Click to open the window, drag to move", 0.43, 0.46, 0.52, true)
 		GameTooltip:Show()

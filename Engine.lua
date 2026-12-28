@@ -742,6 +742,13 @@ function E.Visit(place, visit)
 		if filter(place.root) then Walk(place.root, visit) end
 		return
 	end
+	if place.everything then
+		for _, group in ipairs(place.root.g or {}) do
+			-- (ATT's shortcuts and automatic sections only repeat what is listed elsewhere)
+			if not (group.sourceIgnored or group._nosearch or group.__type == "DynamicCategory") then Walk(group, visit) end
+		end
+		return
+	end
 	local maps, walked = { place.map }, {}
 	for _, map in ipairs(place.root and place.root.maps or {}) do maps[#maps + 1] = map end
 	for _, map in ipairs(maps) do
@@ -853,7 +860,7 @@ function E.Scan(place)
 end
 -- Just the counts, for the list of all zones
 function E.Count(place)
-	local result = { place = place, total = 0, have = 0, other = 0, ready = 0 }
+	local result = { place = place, total = 0, have = 0, other = 0, ready = 0, kinds = {} }
 	local seen = {}
 	E.Visit(place, function(o)
 		local key = o.sourceID and ("sourceID:" .. o.sourceID) or E.Key(o)
@@ -867,16 +874,19 @@ function E.Count(place)
 			ok, other = pcall(ForOther, o)
 			other = ok and other
 		end
+		local part = result.kinds[kind] or { have = 0, total = 0, other = 0 }
+		result.kinds[kind] = part
 		if new then
-			result.total = result.total + 1
-			if other then result.other = result.other + 1 end
+			result.total, part.total = result.total + 1, part.total + 1
+			if other then result.other, part.other = result.other + 1, part.other + 1 end
 		elseif not other then
-			result.other = result.other - 1 -- there is a source for this character after all
+			-- there is a source for this character after all
+			result.other, part.other = result.other - 1, part.other - 1
 		end
 		seen[key] = other and "other" or true
 		if other then return end
 		if o.collected then
-			result.have = result.have + 1
+			result.have, part.have = result.have + 1, part.have + 1
 		else
 			if kind == "explore" or kind == "flight" then
 				if o.coords and not Lacking(o) then result.ready = result.ready + 1 end
@@ -976,6 +986,15 @@ function E.Stops(report, from)
 	return stops
 end
 
+-- 1, 2, 3 for what is still to walk to
+local function Number(route)
+	local number = 0
+	for _, stop in ipairs(route or {}) do
+		local counts = stop.routed and not ns.session.skipped[stop.key]
+		if counts then number = number + 1 end
+		stop.order = counts and number or nil
+	end
+end
 -- Puts the steps of this zone in the order of a short walk through all of them; the others follow.
 -- Always to the nearest one first, then undoing detours until there are none left.
 function E.Route(stops, from, first)
@@ -1029,11 +1048,12 @@ function E.Route(stops, from, first)
 		end
 		if not better then break end
 	end
-	for index, stop in ipairs(route) do stop.order = index end
+	for _, stop in ipairs(route) do stop.routed = true end
 	for _, stop in ipairs(rest) do
-		stop.order = nil
+		stop.routed = nil
 		route[#route + 1] = stop
 	end
+	Number(route)
 	return route
 end
 
@@ -1061,7 +1081,14 @@ end
 E.reports = {}  -- [place id] = scan, for places that were opened
 E.counts = nil  -- list of E.Count results
 E.countsStale = true
+E.overall = nil -- E.Count of everything in ATT, wherever it comes from; each Thing once
 
+-- "31.4%" of what this character can get
+function E.Percent(count)
+	local mine = count.total - count.other
+	if mine <= 0 or count.have >= mine then return "100%" end
+	return ("%.1f%%"):format(math.floor(count.have / mine * 1000) / 10) -- never rounded up to 100
+end
 function E.Forget()
 	E.countsStale = true
 	E.reports = {}
@@ -1334,6 +1361,14 @@ function E.CountAll()
 		E.counts = list
 		ns.Fire("UPDATED")
 	end)
+	local root = ns.att.GetDatabaseRoot and ns.att:GetDatabaseRoot()
+	if not root then return end
+	ns.Job("overall", function()
+		return E.Count({ id = "all", everything = true, root = root, name = "Everything in the game" })
+	end, function(count)
+		E.overall = count.total > 0 and count or nil
+		ns.Fire("UPDATED")
+	end)
 end
 -- Zones worth going to next: much to do, and not at the other end of the world
 function E.NextZones(limit)
@@ -1382,6 +1417,7 @@ function E.SetTarget(stop)
 	E.target, E.pinned = stop, stop ~= nil
 	if stop then
 		ns.session.skipped[stop.key] = nil
+		Number(E.tourStops)
 		stop.point, stop.distance = E.Nearest(stop.points, E.PlayerWorld())
 		ns.db.arrow = true
 	end
@@ -1396,6 +1432,7 @@ function E.SkipTarget()
 		ns.session.skipped = {}
 		nextUp = FirstStop()
 	end
+	Number(E.tourStops)
 	E.target = nextUp
 	ns.Fire("TARGET")
 	ns.Fire("UPDATED")

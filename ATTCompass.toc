@@ -1,9 +1,10 @@
 ## Interface: 16001, 16002
 ## Title: ATT Compass
 ## Notes: Companion for ALL THE THINGS: a simple "what do I do next?" window, zone routes and an arrow.
-## Version: 0.8.1
+## Version: 0.9.0
 ## Category: Collections
 ## X-License: MIT
+## X-Curse-Project-ID: 1912626
 ## Dependencies: AllTheThings
 ## OptionalDeps: Questie, QuestieDB
 ## SavedVariables: ATTCompassDB

@@ -135,7 +135,8 @@ local function ZonesEntries()
 		return a.count.place.name < b.count.place.name
 	end)
 	local entries = {}
-	if #zones > 0 then entries[1] = { type = "head", text = "Zones, most to do first", amount = #zones } end
+	if E.overall and W.search == "" then entries[1] = { type = "zone", count = E.overall, overall = true } end
+	if #zones > 0 then entries[#entries + 1] = { type = "head", text = "Zones, most to do first", amount = #zones } end
 	for _, entry in ipairs(zones) do entries[#entries + 1] = entry end
 	if #dungeons > 0 then entries[#entries + 1] = { type = "head", text = "Dungeons and raids", amount = #dungeons } end
 	for _, entry in ipairs(dungeons) do entries[#entries + 1] = entry end
@@ -155,6 +156,7 @@ local function Guide(entry)
 	if not entry then return end
 	if entry.type == "stop" then E.SetTarget(entry.stop)
 	elseif entry.type == "thing" then E.SetTarget(E.StopFor(entry.thing))
+	elseif entry.overall then return
 	elseif entry.type == "zone" then W.ShowPlace(entry.count.place) return end
 	W.Refresh(true)
 end
@@ -183,6 +185,7 @@ local function BuildRow(row)
 	row.mark:SetPoint("BOTTOMRIGHT", row.icon, "BOTTOMRIGHT", 6, -4)
 	row.right = T.Text(row, "GameFontHighlightSmall", C.dim, "RIGHT")
 	row.right:SetPoint("RIGHT", -10, 0)
+	row.right:SetWordWrap(true) -- the distance, and below it the zone
 	row.title = T.Text(row, "GameFontNormal")
 	row.sub = T.Text(row, "GameFontHighlightSmall", C.dim)
 	row.head = T.Text(row, "GameFontNormalLarge")
@@ -268,7 +271,10 @@ local function PaintRow(row, entry)
 		row.sub:SetText(entry.suggested and (entry.distance and T.Yards(entry.distance) .. " away" or "On another continent") or "")
 		row.bar:SetShown(not entry.suggested)
 		row.bar:Set(count)
-		if count.ready > 0 and not count.place.instance then
+		if entry.overall then
+			row.right:SetText(E.Percent(count))
+			T.Paint(row.right, C.accent)
+		elseif count.ready > 0 and not count.place.instance then
 			row.right:SetText(count.ready .. " to do now")
 			T.Paint(row.right, C.accent)
 		else
@@ -385,6 +391,19 @@ local function PaintDetail()
 		if count.other > 0 then what = what .. (" %d more for other characters."):format(count.other) end
 		if count.ready > 0 then what = what .. (" %d of the rest can be done right now."):format(count.ready) end
 		detail.guide.label:SetText("See what's left here")
+		if entry.overall then
+			status = E.Percent(count) .. (E.AccountMode() and " done on this character" or " done")
+			what = what:gsub(" %d+ of the rest can be done right now%.", "")
+			local lines = {}
+			for _, kind in ipairs(E.KINDS) do
+				local part = count.kinds[kind]
+				if part and part.total > part.other then
+					lines[#lines + 1] = E.KIND_PLURAL[kind] .. ": " .. part.have .. " of " .. (part.total - part.other)
+				end
+			end
+			what = what .. "\n\n" .. table.concat(lines, "\n")
+			note = "Everything ATT lists, also what isn't tied to a zone, such as crafting and world drops. Each thing counts once."
+		end
 	else
 		local thing = entry.thing or entry.stop.lead
 		local stop = entry.stop
@@ -397,7 +416,8 @@ local function PaintDetail()
 			points, who = stop.points, stop.who
 			listHead = #stop.things == 1 and "What you get" or ("What you get (" .. #stop.things .. ")")
 			for _, other in ipairs(stop.things) do lines[#lines + 1] = { thing = other, text = (E.Name(other.o)) } end
-			what = HELP[thing.status] or E.Summary(stop) .. "."
+			-- (one thing is already named under "What you get")
+			what = HELP[thing.status] or #stop.things > 1 and E.Summary(stop) .. "." or ""
 			if stop.unlocks > 0 then note = "Doing this opens up " .. stop.unlocks .. " more quests in this zone." end
 		else
 			title = E.Name(thing.o)
@@ -453,7 +473,7 @@ local function PaintDetail()
 	detail.listHead:SetText(listHead or "")
 	local isZone = entry.type == "zone"
 	local forOther = not isZone and (entry.thing or entry.stop.lead).status == "other"
-	detail.guide:SetShown(isZone or detail.point ~= nil and not forOther)
+	detail.guide:SetShown(isZone and not entry.overall or not isZone and detail.point ~= nil and not forOther)
 	detail.map:SetShown(not isZone and detail.point ~= nil)
 	detail.hide:SetShown(not isZone)
 	detail.att:SetShown(not isZone)
@@ -691,11 +711,15 @@ function W.Refresh(keepPlace)
 			title = "What's next in " .. name
 			entries = NextEntries()
 			AddFound(entries)
-			local away = 0
-			for _, stop in ipairs(report.stops or {}) do if stop.away then away = away + 1 end end
-			stops = stops - away
+			local away, skipped = 0, 0
+			for _, stop in ipairs(report.stops or {}) do
+				if ns.session.skipped[stop.key] then skipped = skipped + 1
+				elseif stop.away then away = away + 1 end
+			end
+			stops = stops - away - skipped
 			sub = stops == 0 and "Nothing to do here right now." or stops == 1 and "One step you can do now." or stops .. " steps you can do now, " .. (E.OnTour() and "in walking order." or "best first.")
 			if away > 0 then sub = sub .. " " .. away .. " more elsewhere." end
+			if skipped > 0 then sub = sub .. " " .. skipped .. " skipped." end
 			local others = 0
 			for _, thing in ipairs(report.things) do if thing.status == "other" and ns.db.kinds[thing.kind] ~= false then others = others + 1 end end
 			if others > 0 then sub = sub .. " " .. others .. " need another character." end
