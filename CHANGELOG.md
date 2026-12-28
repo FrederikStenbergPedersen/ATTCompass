@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.1
+
+- What you can do around your step no longer pops in and out while you run around there, for example looking for a rare next to a river with quest enemies. It appears when you come close and stays until you really leave, or your step is somewhere else. The order stays the same too.
+
 ## 0.13.0
 
 - The arrow follows the way on foot: around mountains, water and walls, from bend to bend, and the distance is what you really walk. Needs the addon Shortest Path Forever, which knows where you can walk. Without it, or when it has no answer, the arrow points straight at the step as before. You can switch it off in the options.

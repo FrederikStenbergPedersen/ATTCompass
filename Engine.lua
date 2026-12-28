@@ -2746,24 +2746,58 @@ function E.Upcoming()
 	end
 	return steps, at
 end
--- What else can be done where you stand: what you are already doing first, then the closest
-local NEARBY, STILL_NEARBY = 100, 130 -- yards; a little further before it goes again, so the list stays calm
-local wasNear = {}
-function E.Nearby()
-	local near, now = {}, {}
-	for _, stop in ipairs(E.stops or {}) do
-		if stop.distance and stop.distance <= (wasNear[stop.key] and STILL_NEARBY or NEARBY) and (not Skipped(stop) or stop.lead.status == "active") and not E.IsTarget(stop) then
-			near[#near + 1] = stop
-			now[stop.key] = true
+-- What else can be done where you are: what you are already doing first, then in the order you came across it.
+-- It appears when you come close, and then belongs to your step: while you run around there it stays, also when you are a bit
+-- further from it for a moment. It goes when it is far from your step and from you, or when you really leave.
+local NEARBY, STILL_NEARBY, SAME_PLACE = 100, 130, 300 -- yards
+local FITS = 4 -- how many there is room for
+local found, count = {}, 0 -- [key] = when you came across it
+local function AtYourStep(stop)
+	local target = E.target
+	if not target then return false end
+	if stop.atStep ~= target.key then
+		stop.atStep, stop.isAtStep = target.key, false
+		for _, point in ipairs(target.points or {}) do
+			local _, distance = E.Nearest(stop.points, E.World(point))
+			if distance and distance <= SAME_PLACE then stop.isAtStep = true break end
 		end
 	end
-	wasNear = now
-	local function Rank(stop) return stop.side and 0 or stop.lead.status == "turnin" and 1 or stop.lead.status == "active" and 2 or 3 end
+	return stop.isAtStep
+end
+function E.Nearby()
+	local near, new, now = {}, {}, {}
+	for _, stop in ipairs(E.stops or {}) do
+		local distance = stop.distance
+		if distance and distance <= SAME_PLACE and (not Skipped(stop) or stop.lead.status == "active") and not E.IsTarget(stop) then
+			if found[stop.key] then
+				if distance <= STILL_NEARBY or AtYourStep(stop) then
+					near[#near + 1] = stop
+					now[stop.key] = found[stop.key]
+				end
+			elseif distance <= NEARBY then
+				near[#near + 1] = stop
+				new[#new + 1] = stop
+			end
+		end
+	end
+	table.sort(new, function(a, b)
+		if a.distance ~= b.distance then return a.distance < b.distance end
+		return a.key < b.key
+	end)
+	for _, stop in ipairs(new) do
+		count = count + 1
+		now[stop.key] = count
+	end
+	found = now
+	-- (when not all of it fits, what is close goes before what only stayed)
+	local full = #near > FITS
+	local function Rank(stop)
+		return (full and stop.distance > STILL_NEARBY and 10 or 0) + (stop.side and 0 or stop.lead.status == "turnin" and 1 or stop.lead.status == "active" and 2 or 3)
+	end
 	table.sort(near, function(a, b)
 		local left, right = Rank(a), Rank(b)
 		if left ~= right then return left < right end
-		if left == 3 and a.distance ~= b.distance then return a.distance < b.distance end
-		return a.key < b.key
+		return found[a.key] < found[b.key]
 	end)
 	return near
 end
@@ -2781,9 +2815,11 @@ function E.HereLines(stop, all)
 			if text and text ~= "" then
 				local field, whose, least
 				for _, one in ipairs(stop.fields or {}) do if one.index == index then field = one end end
+				-- (one that stayed while you are a bit further away keeps saying the same)
+				local reach = (stop.distance or 0) > STILL_NEARBY and SAME_PLACE or STILL_NEARBY
 				for at, point in ipairs(field and field.points or {}) do
 					local distance = E.Distance(me, point)
-					if distance and distance <= STILL_NEARBY and (not least or distance < least) then whose, least = field.whose[at], distance end
+					if distance and distance <= reach and (not least or distance < least) then whose, least = field.whose[at], distance end
 				end
 				local kind, id = (whose or ""):match("^(%a)(%d+)$")
 				local who = kind and ns.Text((kind == "n" and E.NPCName or E.ObjectName)(tonumber(id)))
