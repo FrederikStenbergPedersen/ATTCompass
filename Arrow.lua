@@ -55,6 +55,8 @@ local function Ride(me)
 	end
 	return rides and rides[1]
 end
+-- The ride for this step, unless you said you would rather walk
+local function Wanted(stop, me) return ns.db.travel and ns.session.walk ~= stop.key and Ride(me) or nil end
 local SIDES = { "north", "north-west", "west", "south-west", "south", "south-east", "east", "north-east" }
 
 -- Somebody who walks around: first to the closest part of the way they walk, then along it, to the end and back, until
@@ -142,7 +144,19 @@ function A.Tick()
 	local to, words, near = point and E.World(point), place and T.Hex(C.faint) .. place .. "|r", ARRIVED
 	-- (the list already says what and where)
 	if ns.db.nearby and E.here and place == E.here.place.name then words = "" end
-	local ride = ns.db.travel and me and to and Ride(me)
+	local ride = me and to and Wanted(stop, me)
+	-- your Hearthstone lies next to the arrow while it is the way to go
+	local hearth = ride and ride.kind == "hearth" or false
+	A.ride = ride
+	if hearth ~= A.hearth then
+		A.hearth = hearth
+		A.PlaceItem()
+	end
+	if hearth then
+		Show("Here")
+		hud.sub:SetText(E.RideText(ride))
+		return
+	end
 	if ride then
 		to, words, near = ride.from.world, E.RideText(ride), 25
 		distance = math.sqrt((to[2] - me[2]) ^ 2 + (to[3] - me[3]) ^ 2)
@@ -275,8 +289,8 @@ end
 function A.PlaceItem()
 	if InCombatLockdown() then itemLate = true return end
 	itemLate = false
-	local stop = hud:IsShown() and not A.dragging and ns.db.questItem and E.target
-	local what = stop and E.QuestItem(stop)
+	local stop = hud:IsShown() and not A.dragging and (A.hearth or ns.db.questItem) and E.target
+	local what = stop and (A.hearth and { id = E.HEARTHSTONE, icon = "Interface\\Icons\\INV_Misc_Rune_01" } or E.QuestItem(stop))
 	local x, top = hud:GetCenter(), hud:GetTop()
 	if what and x and top then
 		if not item then MakeItem() end
@@ -288,6 +302,10 @@ function A.PlaceItem()
 		item:ClearAllPoints()
 		item:SetPoint("CENTER", UIParent, "BOTTOMLEFT", x + 66, top - 34)
 		item:Show()
+		if not what.quest then
+			item.count:SetText("")
+			item.cooldown:SetCooldown(0, 0)
+		end
 		Charges()
 	elseif item then
 		item:Hide()
@@ -492,6 +510,12 @@ local function Menu(owner, stop, fromList)
 		if stop then
 			if not E.IsTarget(stop) then root:CreateButton("Go here now", function() E.SetTarget(stop) end) end
 			root:CreateButton("Skip this step", function() E.Skip(stop) end)
+			if A.ride and E.target and stop.key == E.target.key then
+				root:CreateButton("Walk there instead", function()
+					ns.session.walk = stop.key
+					A.Update()
+				end)
+			end
 		end
 		local skipped = E.LastSkipped()
 		if skipped then root:CreateButton("Back to skipped: " .. E.Instruction(skipped), E.UndoSkip) end

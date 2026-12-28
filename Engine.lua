@@ -412,6 +412,7 @@ function E.SetGoal(goal)
 	if goal == E.Goal() then return end
 	ns.char.goal = goal
 	E.ForgetPlan()
+	E.ForgetChosen()
 	E.reports = {}
 	ns.Changed(0)
 	ns.Fire("TARGET")
@@ -1101,8 +1102,152 @@ PlaceQuest = function(thing, quest, depth, open)
 	end
 end
 
--- Everything there is to know about one uncollected Thing
-function E.Describe(o)
+-- Ordinary goods: ATT keeps those in one list for the whole game, without who sells them. Questie knows that, and what
+-- a vendor really has is remembered when you open its window.
+local stock -- { who = { [item] = { vendor, ... } }, goods = { [item] = { o, ... } }, places = { [place id] = { [vendor] = { o, ... } } }, chosen = {} }
+local function SellerPoints(npc)
+	return SpawnPoints("n", npc) or ns.db.soldAt[npc] and { ns.db.soldAt[npc] } or nil
+end
+-- (takes its time, so never from inside a pcall)
+local function Stock()
+	local db = QuestieModule("QuestieDB")
+	if stock and (stock.questie or not db) then return stock end
+	local new = { questie = db and true or false, who = {}, goods = {}, places = {}, chosen = {} }
+	local function Collect(o)
+		ns.Breathe()
+		local item = o.collectible and o.itemID and math.floor(o.itemID)
+		if item then
+			new.goods[item] = new.goods[item] or {}
+			table.insert(new.goods[item], o)
+		end
+		for _, child in ipairs(o.g or {}) do Collect(child) end
+	end
+	local header = (ns.att.HeaderConstants or {}).COMMON_VENDOR_ITEMS
+	for _, group in ipairs(header and ns.att.SearchForField("headerID", header) or {}) do Collect(group) end
+	local placeOf, at = {}, {}
+	for item, goods in pairs(new.goods) do
+		ns.Breathe()
+		local who, seen = {}, {}
+		local function Add(npc)
+			if type(npc) == "number" and not seen[npc] and not (ns.db.sold[npc] and ns.db.sold[npc][item] == false) then
+				seen[npc] = true
+				who[#who + 1] = npc
+			end
+		end
+		local ok, ids = false, nil
+		if db and db.QueryItemSingle then ok, ids = pcall(db.QueryItemSingle, item, "vendors") end
+		for _, npc in ipairs(ok and type(ids) == "table" and ids or {}) do Add(npc) end
+		for npc, items in pairs(ns.db.sold) do if items[item] then Add(npc) end end
+		new.who[item] = who
+		for _, npc in ipairs(who) do
+			if not at[npc] then
+				ns.Breathe()
+				at[npc] = {}
+				for _, point in ipairs(SellerPoints(npc) or {}) do
+					if placeOf[point[1]] == nil then
+						local place = E.PlaceForMap(point[1])
+						placeOf[point[1]] = place and place.id or false
+					end
+					if placeOf[point[1]] then at[npc][placeOf[point[1]]] = true end
+				end
+			end
+			for id in pairs(at[npc]) do
+				local sellers = new.places[id] or {}
+				new.places[id] = sellers
+				sellers[npc] = sellers[npc] or {}
+				for _, o in ipairs(goods) do table.insert(sellers[npc], o) end
+			end
+		end
+	end
+	stock = new
+	return new
+end
+-- What is still missing of that in one place, each with who to buy it from: as few vendors as possible. This stays as
+-- it is while you buy, or a vendor could lose its step to another one halfway.
+local function ForSale(place)
+	local all = Stock()
+	if all.chosen[place.id] then return all.chosen[place.id] end
+	local left, chosen = {}, {}
+	for npc, goods in pairs(all.places[place.id] or {}) do
+		ns.Breathe()
+		if not OtherSide(npc) then
+			local missing = {}
+			for _, o in ipairs(goods) do if not E.Collected(o) and ns.att.RecursiveGroupRequirementsFilter(o) then missing[#missing + 1] = o end end
+			if #missing > 0 then left[npc] = missing end
+		end
+	end
+	local taken = {}
+	while true do
+		local best, most
+		for npc, goods in pairs(left) do
+			local count = 0
+			for _, o in ipairs(goods) do if not taken[o] then count = count + 1 end end
+			if count == 0 then left[npc] = nil
+			elseif not best or count > most or count == most and npc < best then best, most = npc, count end
+		end
+		if not best then break end
+		for _, o in ipairs(left[best]) do
+			if not taken[o] then
+				taken[o] = true
+				chosen[#chosen + 1] = { o = o, npc = best }
+			end
+		end
+		left[best] = nil
+	end
+	all.chosen[place.id] = chosen
+	return chosen
+end
+function E.ForgetChosen() if stock then stock.chosen = {} end end
+-- Someone who sells it, when no place was asked for (only from what is known by now)
+local function AnySeller(o)
+	for _, npc in ipairs(stock and o.itemID and stock.who[math.floor(o.itemID)] or {}) do
+		if not OtherSide(npc) and SellerPoints(npc) then return npc end
+	end
+end
+-- Reads what a vendor has when you open its window. What Questie has wrong would be a step nobody can finish.
+local function ReadVendor()
+	local guid = ns.Text(UnitGUID("npc"))
+	local npc = guid and guid:sub(1, 8) == "Creature" and tonumber((select(6, strsplit("-", guid))))
+	local count = GetMerchantNumItems and ns.Num(GetMerchantNumItems())
+	if not npc or not count or count == 0 or not GetMerchantItemID then return end
+	-- (the game can leave out what isn't for your class)
+	local has, whole = {}, GetMerchantFilter and ns.Num(GetMerchantFilter()) == (LE_LOOT_FILTER_ALL or 1)
+	for slot = 1, count do
+		local item = ns.Num(GetMerchantItemID(slot))
+		if item then has[item] = true else whole = false end
+	end
+	local map = ns.Num(C_Map.GetBestMapForUnit("player"))
+	local spot = map and C_Map.GetPlayerMapPosition(map, "player")
+	local x, y = nil, nil
+	if spot then x, y = spot:GetXY() end
+	x, y = ns.Num(x), ns.Num(y)
+	ns.Job("vendor", function()
+		local all, changed = Stock(), false
+		for item in pairs(all.goods) do
+			local listed = Has(all.who[item], npc)
+			if has[item] and not listed or listed and whole and not has[item] then
+				ns.db.sold[npc] = ns.db.sold[npc] or {}
+				ns.db.sold[npc][item] = has[item] or false
+				changed = true
+			end
+		end
+		if changed then
+			if not SellerPoints(npc) and map and x and y and (x > 0 or y > 0) then ns.db.soldAt[npc] = { map, x * 100, y * 100 } end
+			stock = nil
+			E.Forget()
+			ns.Changed(0)
+		end
+	end)
+end
+ns.On("READY", function()
+	local eyes = CreateFrame("Frame")
+	for _, event in ipairs({ "MERCHANT_SHOW", "MERCHANT_UPDATE" }) do pcall(eyes.RegisterEvent, eyes, event) end
+	-- (a moment later: the game asks the server for the list)
+	eyes:SetScript("OnEvent", function() ns.Debounce("vendor", 0.3, function() pcall(ReadVendor) end) end)
+end)
+
+-- Everything there is to know about one uncollected Thing. Of ordinary goods also who to buy it from.
+function E.Describe(o, seller)
 	local thing = { key = E.Key(o), o = o, kind = Kind(o) }
 	if o.key == "questID" then
 		PlaceQuest(thing, o)
@@ -1129,6 +1274,11 @@ function E.Describe(o)
 			local dropped = UseCreatures(thing, o)
 			UseProviders(thing, o)
 			PlaceFromParents(thing, o)
+			if not seller and not thing.points and not thing.whoKey and not thing.status then seller = AnySeller(o) end
+			if seller then
+				thing.verb = "Buy from"
+				if not UsePlace(thing, "n", seller) then thing.points = SellerPoints(seller) end
+			end
 			if not thing.verb then
 				if o.cost then thing.verb = "Buy from"
 				elseif thing.whoKind == "o" then thing.verb = "Open"
@@ -1341,11 +1491,27 @@ function E.Scan(place)
 			report.things[old] = thing
 		end
 	end)
+	-- What vendors here sell of the ordinary goods. ATT doesn't count these for a zone, so its numbers stay as they are.
+	for _, good in ipairs(ForSale(place)) do
+		ns.Breathe()
+		local key = good.o.sourceID and "sourceID:" .. good.o.sourceID or E.Key(good.o)
+		if seen[key] == nil and not E.Collected(good.o) then
+			seen[key] = false
+			local ok, thing = pcall(E.Describe, good.o, good.npc)
+			if ok then
+				thing.key, thing.extra = key, true
+				report.things[#report.things + 1] = thing
+			else
+				ns.lastError, report.errors = tostring(thing), report.errors + 1
+			end
+		end
+	end
 	-- a slip here and there is one odd entry in ATT; when nothing can be read, something is really wrong
 	if report.errors > 0 and #report.things == 0 then error(ns.lastError, 0) end
 	-- what can never be had any more doesn't count, or no zone could ever be finished
 	for _, thing in ipairs(report.things) do
-		if thing.status == "locked" and Wanted(thing.kind) then
+		if thing.extra then -- (not one of ATT's for this zone)
+		elseif thing.status == "locked" and Wanted(thing.kind) then
 			report.gone = report.gone + 1
 			report.total = report.total - 1
 			report.kinds[thing.kind].total = report.kinds[thing.kind].total - 1
@@ -1866,6 +2032,16 @@ end
 local MAX_NODES, MAX_SPOTS, DEEP = 220, 8, 3
 local planRank = {} -- where every step was in the last plan: the next one starts from there, so it stays steady
 local function Gap(a, b) return math.sqrt((a[2] - b[2]) ^ 2 + (a[3] - b[3]) ^ 2) end
+-- The same on foot: around mountains and walls. For what nobody measured yet, as much longer as the rest is on average, so
+-- it never looks closer than it is
+local walked, detour = nil, 1
+local function Cost(a, b)
+	local gap = Gap(a, b)
+	if not walked or a.cell == b.cell and a.cell then return gap end
+	local row = walked[a.cell or 0]
+	local more = row and row[b.cell or 0]
+	return more and gap + more or gap * detour
+end
 
 local function PlanNodes(report, stops, from)
 	local nodes, opens = {}, {}
@@ -1985,9 +2161,9 @@ local function Walk1(nodes, from, fixed, begin)
 		local best, where, spot
 		for i = low, high do
 			local a, b = i == 1 and from or seq[i - 1].spot, seq[i] and seq[i].spot
-			local direct = b and Gap(a, b) or 0
+			local direct = b and Cost(a, b) or 0
 			for _, world in ipairs(node.spots) do
-				local extra = Gap(a, world) + (b and Gap(world, b) or 0) - direct
+				local extra = Cost(a, world) + (b and Cost(world, b) or 0) - direct
 				if not best or extra < best - 0.01 then best, where, spot = extra, i, world end
 			end
 		end
@@ -2018,7 +2194,7 @@ local function Walk1(nodes, from, fixed, begin)
 				local free = not placed[node]
 				for _, need in ipairs(free and node.after or {}) do free = free and placed[need] end
 				for _, world in ipairs(free and node.spots or {}) do
-					local distance = Gap(here, world)
+					local distance = Cost(here, world)
 					if not closest or distance < closest then best, closest, spot = node, distance, world end
 				end
 			end
@@ -2038,7 +2214,7 @@ local function Walk1(nodes, from, fixed, begin)
 			seq[#seq + 1] = node
 			at[node] = #seq
 			local before = seq[#seq - 1] and seq[#seq - 1].spot or from
-			for _, world in ipairs(node.spots) do if Gap(before, world) < Gap(before, node.spot) then node.spot = world end end
+			for _, world in ipairs(node.spots) do if Cost(before, world) < Cost(before, node.spot) then node.spot = world end end
 		else
 			new[#new + 1] = node
 		end
@@ -2060,7 +2236,7 @@ local function Walk1(nodes, from, fixed, begin)
 				ns.Breathe()
 				local i = at[node]
 				local a, b = i == 1 and from or seq[i - 1].spot, seq[i + 1] and seq[i + 1].spot
-				local now = Gap(a, node.spot) + (b and Gap(node.spot, b) - Gap(a, b) or 0)
+				local now = Cost(a, node.spot) + (b and Cost(node.spot, b) - Cost(a, b) or 0)
 				table.remove(seq, i)
 				at[node] = nil
 				Index()
@@ -2082,7 +2258,7 @@ local function Walk1(nodes, from, fixed, begin)
 				local last = i + size - 1
 				local a, b = i == 1 and from or seq[i - 1].spot, seq[last + 1] and seq[last + 1].spot
 				local head, tail = seq[i].spot, seq[last].spot
-				local now = Gap(a, head) + (b and Gap(tail, b) - Gap(a, b) or 0)
+				local now = Cost(a, head) + (b and Cost(tail, b) - Cost(a, b) or 0)
 				local low, high = fixed and seq[1] == fixed and 2 or 1, #seq + 1
 				for k = i, last do
 					for _, need in ipairs(seq[k].after) do if at[need] and at[need] < i and at[need] >= low then low = at[need] + 1 end end
@@ -2092,7 +2268,7 @@ local function Walk1(nodes, from, fixed, begin)
 				for k = low, high do
 					if k < i or k > last + 1 then
 						local p, q = k == 1 and from or seq[k - 1].spot, seq[k] and seq[k].spot
-						local cost = Gap(p, head) + (q and Gap(tail, q) - Gap(p, q) or 0)
+						local cost = Cost(p, head) + (q and Cost(tail, q) - Cost(p, q) or 0)
 						if not best or cost < best then best, where = cost, k end
 					end
 				end
@@ -2116,7 +2292,7 @@ local function Walk1(nodes, from, fixed, begin)
 				for _, need in ipairs(seq[j].after) do if at[need] and at[need] >= i then free = false break end end
 				if not free then break end
 				local b = seq[j + 1] and seq[j + 1].spot
-				local saved = Gap(a, seq[i].spot) + (b and Gap(seq[j].spot, b) or 0) - Gap(a, seq[j].spot) - (b and Gap(seq[i].spot, b) or 0)
+				local saved = Cost(a, seq[i].spot) + (b and Cost(seq[j].spot, b) or 0) - Cost(a, seq[j].spot) - (b and Cost(seq[i].spot, b) or 0)
 				if saved > 1 then
 					local low, high = i, j
 					while low < high do
@@ -2132,7 +2308,7 @@ local function Walk1(nodes, from, fixed, begin)
 		if not better then break end
 	end
 	local yards, here = 0, from
-	for _, node in ipairs(seq) do yards, here = yards + Gap(here, node.spot), node.spot end
+	for _, node in ipairs(seq) do yards, here = yards + Cost(here, node.spot), node.spot end
 	return seq, yards
 end
 -- The shortest of a few. The last plan stays unless another one is clearly shorter: the route shouldn't jump around.
@@ -2151,8 +2327,11 @@ end
 -- done there, also what opens on the way, and handing it in. "nodes" is the shortest walk through the whole zone: it
 -- says where to go next when an area is empty.
 local ERRAND, BESIDE, NEARER = 700, 200, 250 -- yards
+local TRIPS = { 700, 400, 1000 } -- how far a side trip may go. Which is best differs per zone, so a route is made with each
+local SHORTER = 0.95 -- and another one than last time has to be clearly shorter
+local trip -- which one it was, and whether it was planned on foot
 local clearing, before -- the area we are in the middle of, and the one before it
-function E.ForgetPlan() planRank, clearing, before = {}, nil, nil end
+function E.ForgetPlan() planRank, clearing, before, trip = {}, nil, nil, nil end
 local function AreaByArea(report, nodes, from, fixed)
 	local placed, seq, here = {}, {}, from
 	for _, node in ipairs(nodes) do
@@ -2328,7 +2507,7 @@ local function AreaByArea(report, nodes, from, fixed)
 	end
 	local function Closest(list)
 		local closest = math.huge
-		for _, node in ipairs(list) do for _, world in ipairs(node.spots) do closest = math.min(closest, Gap(from, world)) end end
+		for _, node in ipairs(list) do for _, world in ipairs(node.spots) do closest = math.min(closest, Cost(from, world)) end end
 		return closest
 	end
 	-- where to begin: where we were busy. An area we just emptied and are still in goes first when something opened there
@@ -2400,6 +2579,50 @@ local function AreaByArea(report, nodes, from, fixed)
 	return seq
 end
 
+-- Looking ahead is never perfect: with the real distances a plan is usually shorter, but not always. So it is made with
+-- them and in straight lines, with each length of trip, and the one that is the least walking wins
+-- (quick: only the kind it was last time, so the arrow never waits for this)
+local function ShortestOf(report, nodes, from, fixed, quick)
+	local was, last, real, longer = clearing, before, walked, detour
+	local best, least, at, old, chosen, told
+	local plans = {}
+	for _, foot in ipairs(real and { true, false } or { false }) do
+		for _, length in ipairs(TRIPS) do
+			local plan = { foot = foot, length = length }
+			-- (the kind it was last time comes first)
+			if trip and trip.foot == foot and trip.length == length then table.insert(plans, 1, plan) else plans[#plans + 1] = plan end
+		end
+	end
+	local enough = trip and SHORTER or 1
+	local whole = {}
+	for index, plan in ipairs(plans) do
+		-- (something happened: that goes first, comparing can be done again later)
+		if index > 1 and (quick or E.hurry) then break end
+		clearing, before, ERRAND = was, last, plan.length
+		if plan.foot then walked, detour = real, longer else walked, detour = nil, 1 end
+		whole[plan.foot] = whole[plan.foot] or BestWalk(nodes, from, fixed)
+		local seq = AreaByArea(report, whole[plan.foot], from, fixed)
+		walked, detour = real, longer
+		local yards, here = 0, from
+		for _, node in ipairs(seq) do yards, here = yards + Cost(here, node.spot), node.spot end
+		if not best or #seq > #best or #seq == #best and yards < least * (chosen == plans[1] and enough or 1) then
+			best, least, at, old, chosen, told = seq, yards, clearing, before, plan, ns.char.lastRoute
+		end
+	end
+	clearing, before, trip, ns.char.lastRoute = at, old, chosen, told
+	told.trip, told.yards, told.foot = chosen.length, math.floor(least), real and chosen.foot or nil
+	return best
+end
+
+-- A moment after a step is done: look whether another route has become shorter
+local QUIET = 4 -- seconds
+function E.CompareSoon()
+	ns.Debounce("compare", QUIET, function()
+		if not (E.OnTour() or E.Tour()) then return end
+		E.compare = true
+		ns.Changed(0)
+	end)
+end
 function E.Route(report, stops, from, first)
 	local open, route, rest = {}, {}, {}
 	for _, stop in ipairs(stops) do
@@ -2413,7 +2636,18 @@ function E.Route(report, stops, from, first)
 	if hurry[1] then first = hurry[1].key end
 	local nodes, fixed = PlanNodes(report, open, from), nil
 	for _, node in ipairs(nodes) do if first and node.stop and node.stop.key == first then fixed = node end end
-	local seq = AreaByArea(report, BestWalk(nodes, from, fixed), from, fixed)
+	-- how far it really is on foot, as far as that is known
+	walked, detour = nil, 1
+	if ns.Path then walked, detour = ns.Path.Known(from) end
+	local quick = trip ~= nil and not E.compare
+	local seq = ShortestOf(report, nodes, from, fixed, quick)
+	if quick or E.hurry then E.CompareSoon() else E.compare = false end
+	if ns.Path then
+		local spots = {}
+		for _, node in ipairs(seq) do spots[#spots + 1] = node.spot end
+		for _, node in ipairs(nodes) do for _, world in ipairs(node.spots) do spots[#spots + 1] = world end end
+		ns.Path.Learn(spots)
+	end
 	planRank = {}
 	for index, node in ipairs(seq) do
 		for _, tag in ipairs(node.tags) do planRank[tag] = planRank[tag] or index end
@@ -2486,6 +2720,7 @@ function E.Percent(count, goal)
 	return ("%.1f%%"):format(math.floor(have / total * 1000) / 10) -- never rounded up to 100
 end
 function E.Forget()
+	E.ForgetChosen()
 	E.countsStale = true
 	E.reports = {}
 	E.ForgetHidden()
@@ -2642,8 +2877,8 @@ local scanning, again
 function E.Refresh()
 	if not ns.ready then return end
 	-- let a running look at this zone finish: starting over each time could go on forever
-	if ns.JobRunning("here") and scanning == ns.att.CurrentMapID then again = true return end
-	scanning, again = ns.att.CurrentMapID, false
+	if ns.JobRunning("here") and scanning == ns.att.CurrentMapID then again, E.hurry = true, true return end
+	scanning, again, E.hurry = ns.att.CurrentMapID, false, false
 	ns.Job("here", function()
 		local place, tour, report = E.PlaceForMap(ns.att.CurrentMapID), ns.char.tour, nil
 		local me = E.PlayerWorld()
@@ -3286,8 +3521,68 @@ local LINES = {
 	{ "boat", "Alliance", { "Feathermoon", 1, -4197.3, 3286.6 }, { "the Forgotten Coast", 1, -4347.8, 2444.4 } },
 }
 -- Rough times in seconds: only good enough to compare ways with each other
-local WALK, FLY, BOARD_FLIGHT, BOARD_LINE = 1 / 11, 1 / 28, 20, 200
-local FAR, WORTH_IT = 1200, 60
+local FLY, BOARD_FLIGHT, BOARD_LINE, HEARTH = 1 / 28, 20, 200, 25
+local FAR, WORTH_IT = 110, 60
+local HEARTH_WORTH = 120 -- it is only ready now and then: not for a short walk
+local ON_FOOT, MOUNTED, RIDES_FROM = 7, 11, 40 -- yards a second, and the level most have a mount from
+-- How fast you get around: on foot, or on the mount you were last seen on
+local function Speed()
+	local ok, _, run = pcall(function() return GetUnitSpeed("player") end)
+	run = ok and ns.Num(run)
+	if run and run > ON_FOOT + 1 and IsMounted and IsMounted() then ns.char.mounted = run end
+	return ns.char.mounted or (ns.Num(UnitLevel("player")) or 1) >= RIDES_FROM and MOUNTED or ON_FOOT
+end
+local HEARTHSTONE = 6948
+E.HEARTHSTONE = HEARTHSTONE
+-- Your inn: name and place in the world. Exactly where you stood when you made it your home, else the town of that name
+local inns = {}
+function E.Inn()
+	local name = GetBindLocation and ns.Text(GetBindLocation())
+	if not name or name == "" then return nil end
+	local saved = ns.char.inn
+	if saved and saved.name == name then return name, saved.world end
+	if inns[name] == nil then
+		inns[name] = false
+		local known = ns.att.ExplorationAreaPositionDB
+		for id, coords in pairs(C_Map.GetAreaInfo and type(known) == "table" and known or {}) do
+			if ns.Text(C_Map.GetAreaInfo(id)) == name then
+				local points = CoordPoints(coords)
+				inns[name] = points and E.World(points[1]) or false
+				if inns[name] then break end
+			end
+		end
+	end
+	return name, inns[name] or nil
+end
+local bound = CreateFrame("Frame")
+pcall(bound.RegisterEvent, bound, "HEARTHSTONE_BOUND")
+bound:SetScript("OnEvent", function()
+	-- (the new name can come a moment later)
+	local world = E.PlayerWorld()
+	C_Timer.After(1, function()
+		local name = GetBindLocation and ns.Text(GetBindLocation())
+		if name and world and ns.char then ns.char.inn = { name = name, world = world } end
+	end)
+end)
+local function HearthReady()
+	local count = C_Item and C_Item.GetItemCount or GetItemCount
+	local ok, number = pcall(function() return count(HEARTHSTONE) end)
+	if not ok or (ns.Num(number) or 0) < 1 then return false end
+	local cooldown = C_Container and C_Container.GetItemCooldown or C_Item and C_Item.GetItemCooldown
+	local fine, start, duration = pcall(function() return cooldown(HEARTHSTONE) end)
+	start, duration = fine and ns.Num(start), fine and ns.Num(duration)
+	-- (a second or two is only the pause after any spell)
+	return start ~= nil and duration ~= nil and (start == 0 or duration <= 2)
+end
+-- Not when what comes after this step is on this side again
+local function StaysThere(me, inn, goal)
+	local steps, at = E.Upcoming()
+	local after = at > 0 and steps[at + 1]
+	local spot = after and after.points and E.Nearest(after.points, { goal[1], goal[2], goal[3] })
+	local world = spot and E.World(spot)
+	if not world or world[1] ~= me[1] or inn[1] ~= me[1] then return true end
+	return (world[2] - inn[2]) ^ 2 + (world[3] - inn[3]) ^ 2 < (world[2] - me[2]) ^ 2 + (world[3] - me[3]) ^ 2
+end
 
 local masters
 local function FlightMasters()
@@ -3315,11 +3610,7 @@ local function FlightMasters()
 end
 -- The quickest way from one place in the world to a point: a list of rides, or nil when it's best to just walk there.
 -- Every ride has kind, from and to; from.world is where to board.
-function E.Journey(me, point)
-	local goal = me and point and E.World(point)
-	if not goal then return nil end
-	local straight = E.Distance(me, point)
-	if straight and straight < FAR then return nil end
+local function Quickest(me, goal, WALK, inn, innName)
 	local nodes = FlightMasters()
 	local faction = UnitFactionGroup and UnitFactionGroup("player")
 	for _, line in ipairs(LINES) do
@@ -3331,6 +3622,11 @@ function E.Journey(me, point)
 		end
 	end
 	local start, finish = { world = me, time = 0 }, { world = goal }
+	if inn then
+		start.over = { name = innName, world = inn }
+		start.line, start.wait = "hearth", HEARTH
+		nodes[#nodes + 1] = start.over
+	end
 	nodes[#nodes + 1], nodes[#nodes + 2] = start, finish
 	-- the usual search for the shortest path: settle the closest place, then see what is reached from it
 	while true do
@@ -3348,23 +3644,40 @@ function E.Journey(me, point)
 					time = distance * WALK
 					if here.flight and node.flight and distance * FLY + BOARD_FLIGHT < time then time, ride = distance * FLY + BOARD_FLIGHT, "flight" end
 				end
-				if here.over == node and (not time or BOARD_LINE < time) then time, ride = BOARD_LINE, here.line end
+				local wait = here.wait or BOARD_LINE
+				if here.over == node and (not time or wait < time) then time, ride = wait, here.line end
 				if time and (not node.time or here.time + time < node.time) then
 					node.time, node.from, node.ride = here.time + time, here, ride
 				end
 			end
 		end
 	end
-	if not finish.time or straight and straight * WALK - finish.time < WORTH_IT then return nil end
+	if not finish.time then return nil end
 	local rides, node = {}, finish
 	while node.from do
 		if node.ride then table.insert(rides, 1, { kind = node.ride, from = node.from, to = node }) end
 		node = node.from
 	end
-	return rides[1] and rides or nil
+	return finish.time, rides
+end
+function E.Journey(me, point)
+	local goal = me and point and E.World(point)
+	if not goal then return nil end
+	local straight, walk = E.Distance(me, point), 1 / Speed()
+	if straight and straight * walk < FAR then return nil end
+	local time, rides = Quickest(me, goal, walk)
+	if time and straight and straight * walk - time < WORTH_IT then time, rides = straight * walk, {} end
+	local name, inn = nil, nil
+	if ns.db.hearth and HearthReady() then name, inn = E.Inn() end
+	if inn and StaysThere(me, inn, goal) then
+		local quick, way = Quickest(me, goal, walk, inn, name)
+		if quick and way[1] and way[1].kind == "hearth" and (not time or time - quick >= HEARTH_WORTH) then rides = way end
+	end
+	return rides and rides[1] and rides or nil
 end
 -- "Fly from Kargath to Hammerfall"
 function E.RideText(ride)
+	if ride.kind == "hearth" then return "Use your Hearthstone to " .. ride.to.name end
 	-- (flight paths are called "Town, Zone")
 	local from, to = ride.from.name:match("^[^,]+"), ride.to.name:match("^[^,]+")
 	if ride.kind == "flight" then return "Fly from " .. from .. " to " .. to end

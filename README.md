@@ -14,7 +14,7 @@ This is an independent addon. It is not made by the ATT team.
 - **Your steps on screen:** how far the zone is, and every step in order to scroll through. Each has its own color and sign for what to do (turn in, kill a rare, buy, explore) and the icons of what you get.
 - **What you can do right now:** in boxes above the steps: your step in full, and what else there is to do around it, with what is still missing and who has it. They stay put while you run around there.
 - **Guide me through this zone:** one area at a time: everything there, handed in, then on to the next. A quest with enemies all over the zone waits until you are done near them. A quest with a timer goes before everything else.
-- **Travel help:** when a step is far away, the arrow first leads you to the quickest flight, boat or zeppelin.
+- **Travel help:** when a step is far away, the arrow first leads you to the quickest flight, boat or zeppelin, or says when to use your Hearthstone.
 - **Your goal:** finish everything on this character, or everything on your account. The arrow, the route, the lists and the bars follow it. For your account it also shows which of your characters can do what is left.
 - **The whole game:** lists of everything here, in all zones and dungeons, with what is done and what is still missing, and a search through all of it.
 - **Your way:** skip or hide any step and bring it back later, see your steps on the world map, and choose in the options what is on your screen.
@@ -23,8 +23,8 @@ This is an independent addon. It is not made by the ATT team.
 
 Compass works on its own. These free addons are optional:
 
-- **[Questie](https://www.curseforge.com/wow/addons/questie):** exact spots for more quests, what a quest will ask of you, and the arrow follows NPCs that walk around.
-- **[Shortest Path Forever](https://www.curseforge.com/wow/addons/shortest-path-forever):** the arrow leads you around mountains, water and walls instead of straight through them.
+- **[Questie](https://www.curseforge.com/wow/addons/questie):** exact spots for more quests, which vendors sell the ordinary armor and weapons you miss, what a quest will ask of you, and the arrow follows NPCs that walk around.
+- **[Shortest Path Forever](https://www.curseforge.com/wow/addons/shortest-path-forever):** the arrow leads you around mountains, water and walls instead of straight through them, and routes are planned by how far you really walk.
 
 A welcome window shows you once what they add and whether you have them. You find it again with `/compass addons`.
 
@@ -55,7 +55,7 @@ All options are in the game under Options > AddOns > ATT Compass, or behind the 
 ## Good to know
 
 - The arrow only knows the way on foot with Shortest Path Forever installed. In combat it can't look up a new way, so the arrow keeps to the last one.
-- The order of a route, and the distances in the lists, are always straight lines. They don't know about mountains, water, or floors above and below you.
+- Without Shortest Path Forever, routes are planned in straight lines. The distances in the lists always are: they don't know about mountains, water, or floors above and below you.
 - The addon's own text is in English only.
 - Compass only knows your other characters once you have logged in to them with ATT on.
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.14.0
+
+- Less running: Compass now makes several routes through a zone and takes the shortest one. The arrow never waits for this. It happens in the background, a moment after a step is done, and your current step stays the same.
+- With Shortest Path Forever, routes are planned by how far you really walk, so a step behind a cliff no longer counts as close by. The distances are looked up in the background while you play, so a route in a new zone can still get better after a moment.
+- Your Hearthstone: when it is ready and saves you a long walk, and what comes after is there too, the arrow says so and the stone lies next to it, one click to use it. Rather walk? Right-click the arrow and choose "Walk there instead". That also works for flights and boats. You can switch the Hearthstone off in the options.
+- Ordinary goods at vendors, like plain grey and white armor and weapons, are now steps too. ATT knows you miss them but not who sells them, so Compass never sent you there. Questie knows the vendors, and Compass also remembers what a vendor has when you open its window. If something turns out not to be for sale there, it stops sending you. ATT doesn't count these goods for a zone, so the zone's bar stays as it is.
+- Flights are suggested sooner when you have no mount. Compass always counted with the speed of a mount before.
+
 ## 0.13.3
 
 - A quest you failed, for example because the time ran out, now says "Failed" in your steps, with what to do: abandon it, and who to take it from again. Before, it looked like any other quest in progress.

@@ -121,3 +121,111 @@ function P.Detour(me, goal, yards)
 	local _, left = P.Lead(me, goal)
 	return left ~= nil and left > yards
 end
+
+---------------------------------------------------------------------------
+-- Real distances between the places of a route. They are asked one place at a time, in the background, and remembered: a
+-- mountain doesn't move. Places close together count as one.
+---------------------------------------------------------------------------
+local ROUTE = "ATTCompassRoute"
+local CELL, MOST, REACH = 60, 90, 100 -- yards; places to know at most; yards to the closest place that is known
+local BATCH = 20                      -- answers until the route may look again
+local more, places = {}, {}           -- [cell][cell] = yards more than in a straight line; [cell] = a place in it
+local straight, real = 0, 0           -- all that was measured, to know how much longer walking is on average
+local all, queue, busy, fresh, rest = {}, {}, nil, 0, 0
+
+local function Measure()
+	local api = type(_G.ShortestPathForever) == "table" and _G.ShortestPathForever.API
+	if not Finder() or type(api.EstimateWalks) ~= "function" then return nil end
+	return api.EstimateWalks
+end
+local function Cell(world)
+	if not world.cell then world.cell = world[1] * 1e8 + (math.floor(world[2] / CELL) + 2000) * 1e4 + math.floor(world[3] / CELL) + 2000 end
+	return world.cell
+end
+-- (each direction by itself: you can jump down where you can't climb up)
+local function Keep(a, b, yards)
+	local gap = Away(places[a], places[b])
+	-- (one spot that is hard to get out of says nothing about the rest)
+	if yards and yards < 1000 + 5 * gap then straight, real = straight + gap, real + math.max(gap, yards) end
+	more[a] = more[a] or {}
+	-- (false: no way found, which is not the same as close by. Then it counts like what nobody measured)
+	more[a][b] = yards and math.max(0, yards - gap)
+end
+-- What is known, and how much longer walking is on average. "from" counts as the closest known place
+function P.Known(from)
+	if not (ns.db.path and Measure() and real > 0) then return nil, 1 end
+	local best, least
+	for cell, world in pairs(places) do
+		local distance = more[cell] and world[1] == from[1] and Away(world, from)
+		if distance and distance <= REACH and (not least or distance < least) then best, least = cell, distance end
+	end
+	from.cell = best
+	return more, math.max(1, real / math.max(1, straight))
+end
+local Next
+local function Done()
+	if fresh == 0 then return end
+	fresh = 0
+	E.CompareSoon()
+end
+function Next()
+	if busy then return end
+	local find = Measure()
+	local cell = table.remove(queue, 1)
+	if not (find and cell) then
+		if find then Done() end
+		return
+	end
+	local targets, cells = {}, {}
+	for _, other in ipairs(all) do
+		if other ~= cell and places[other][1] == places[cell][1] and (more[cell] and more[cell][other]) == nil then
+			targets[#targets + 1], cells[#cells + 1] = Place(places[other]), Place(places[other]) and other
+		end
+	end
+	local start = Place(places[cell])
+	if not start or #targets == 0 then return Next() end
+	local mine = {}
+	busy = mine
+	local function Later(seconds)
+		busy = nil
+		C_Timer.After(seconds, Next)
+	end
+	local ok, cancel, reason = pcall(find, ROUTE, start, targets, function(yards, why)
+		if busy ~= mine then return end
+		if WAIT[why] then
+			table.insert(queue, 1, cell)
+			return Later(SOON)
+		end
+		for index, other in ipairs(cells) do Keep(cell, other, yards[index]) end
+		fresh = fresh + 1
+		if fresh >= BATCH then Done() end
+		Later(0.05)
+	end)
+	if busy == mine and not (ok and cancel) then
+		if not ok then ns.lastError = tostring(cancel) end
+		if ok and WAIT[reason] then
+			table.insert(queue, 1, cell)
+			Later(SOON)
+		elseif reason == "nodata" then
+			-- (nothing is known about this part of the world)
+			queue, rest = {}, GetTime() + 300
+			busy = nil
+		else
+			Later(0.05)
+		end
+	end
+end
+-- Which places a route is about, the most important first
+function P.Learn(spots)
+	if not (ns.db.path and Measure()) or GetTime() < rest then return end
+	local list, seen = {}, {}
+	for _, world in ipairs(spots) do
+		local cell = Cell(world)
+		if not seen[cell] and #list < MOST then
+			seen[cell], places[cell] = true, places[cell] or world
+			list[#list + 1] = cell
+		end
+	end
+	all, queue = list, { unpack(list) }
+	Next()
+end
