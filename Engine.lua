@@ -6,14 +6,18 @@ ns.Engine = E
 
 local KIND_LABEL = {
 	quest = "Quest", explore = "Exploration", flight = "Flight path", look = "Appearance",
-	recipe = "Recipe", special = "Mount, pet or toy", other = "Other",
+	recipe = "Recipe", special = "Mount, pet or toy",
+	reputation = "Reputation", achievement = "Achievement", title = "Title or rank", other = "Other",
 }
 E.KIND_LABEL = KIND_LABEL
 E.KIND_PLURAL = {
 	quest = "Quests", explore = "Areas to discover", flight = "Flight paths", look = "Appearances",
-	recipe = "Recipes", special = "Mounts, pets and toys", other = "Everything else",
+	recipe = "Recipes", special = "Mounts, pets and toys",
+	reputation = "Reputations", achievement = "Achievements", title = "Titles and PvP ranks", other = "Everything else",
 }
-E.KINDS = { "quest", "explore", "flight", "look", "recipe", "special", "other" }
+E.KINDS = { "quest", "explore", "flight", "look", "recipe", "special", "reputation", "achievement", "title", "other" }
+-- what you earn over time, not at one spot
+local EARNED = { reputation = true, achievement = true, title = true }
 
 -- In the order the zone list shows them
 E.STATUS = {
@@ -22,8 +26,10 @@ E.STATUS = {
 	ready   = { order = 3, label = "Available now", doable = true },
 	blocked = { order = 4, label = "Needs another quest first" },
 	level   = { order = 5, label = "Needs a higher level" },
+	points  = { order = 5.5, label = "Needs more Legacy points" },
 	rep     = { order = 6, label = "Needs reputation" },
 	other   = { order = 6.5, label = "Needs another character" },
+	progress = { order = 6.8, label = "Earned over time" },
 	dungeon = { order = 7, label = "Inside a dungeon or raid" },
 	roam    = { order = 8, label = "Random drops" },
 	unknown = { order = 9, label = "No location known" },
@@ -221,6 +227,9 @@ local function Kind(o)
 	if key == "questID" then return "quest" end
 	if key == "explorationID" then return "explore" end
 	if key == "flightpathID" then return "flight" end
+	if key == "factionID" then return "reputation" end
+	if key == "achievementID" then return "achievement" end
+	if key == "titleID" or key == "pvpRankID" then return "title" end
 	if key == "mountID" or key == "speciesID" or key == "toyID" or o.mountID or o.speciesID or o.toyID then return "special" end
 	if key == "spellID" or key == "recipeID" then return "recipe" end
 	if key == "sourceID" or o.sourceID then return "look" end
@@ -281,16 +290,215 @@ local function LevelNeeded(o)
 	if type(level) == "table" then level = level[1] end
 	return type(level) == "number" and level or 0
 end
+-- Points with a faction, counted from the start of Neutral as ATT does; nil when the game doesn't say
+local function Reputation(id)
+	local current = ns.att.WOWAPI and ns.att.WOWAPI.GetFactionCurrentReputation
+	if not current then return nil end
+	local ok, value = pcall(current, id)
+	return ok and ns.Num(value) or nil
+end
+local function FactionName(id)
+	local faction = ns.att.SearchForObject("factionID", id, "key")
+	return faction and (E.Name(faction)) or "a faction"
+end
 local function ReputationNeeded(o)
 	local need = o.minReputation
 	if type(need) ~= "table" or not need[1] then return nil end
-	local current = ns.att.WOWAPI and ns.att.WOWAPI.GetFactionCurrentReputation
-	local ok, value = false, nil
-	if current then ok, value = pcall(current, need[1]) end
-	value = ok and ns.Num(value) or 0
-	if need[2] and value >= need[2] then return nil end
-	local faction = ns.att.SearchForObject("factionID", need[1], "key")
-	return faction and E.Name(faction) or "a faction"
+	if need[2] and (Reputation(need[1]) or 0) >= need[2] then return nil end
+	return FactionName(need[1])
+end
+
+---------------------------------------------------------------------------
+-- Reputations
+---------------------------------------------------------------------------
+-- Raising one of these can lower the others. ATT only says so in its notes, if at all.
+local RIVALS = {
+	[92] = { 93 }, [93] = { 92 }, -- Gelkis and Magram
+	[70] = { 349 }, [349] = { 70 }, -- Syndicate and Ravenholdt
+	[87] = { 21, 369, 470, 577 }, [21] = { 87 }, [369] = { 87 }, [470] = { 87 }, [577] = { 87 }, -- Bloodsail and the goblin towns
+}
+local STANDING_FROM = { -42000, -6000, -3000, 0, 3000, 9000, 21000, 42000 }
+local function Read(o, field)
+	local ok, value = pcall(function() return o[field] end)
+	return ok and value or nil
+end
+local function Big(number) return BreakUpLargeNumbers and ns.Text(BreakUpLargeNumbers(number)) or tostring(number) end
+-- "Honored, 4,200 of 12,000. Goal: Exalted."
+local function StandingText(o)
+	local goal = ns.Num(Read(o, "maxstanding"))
+	if Read(o, "renownInfo") then
+		local now = ns.Num(Read(o, "standing"))
+		return now and "Renown " .. now .. "." .. (goal and " Goal: " .. goal .. "." or "") or nil
+	elseif Read(o, "isFriend") then
+		local name = ns.Text(Read(o, "standingName"))
+		return name and name .. "." or nil
+	end
+	local function Name(standing) return ns.Text(_G["FACTION_STANDING_LABEL" .. standing]) or "?" end
+	local text, value, at = "", Reputation(o.factionID), 0
+	if value then
+		at = 1
+		for standing, from in ipairs(STANDING_FROM) do if value >= from then at = standing end end
+		text = Name(at)
+		local from, to = STANDING_FROM[at], STANDING_FROM[at + 1]
+		if to then text = text .. ", " .. Big(value - from) .. " of " .. Big(to - from) end
+		text = text .. "."
+	end
+	if goal and goal > at then text = text .. (text ~= "" and " " or "") .. "Goal: " .. Name(goal) .. "." end
+	return text ~= "" and text or nil
+end
+-- The rival this character already chose, when that rules this one out. The point of no return is ATT's.
+local function ChosenRival(o)
+	if o.key == "titleID" then o = o.sourceParent or o.parent end
+	if not o or o.key ~= "factionID" then return nil end
+	local rival = o.maxReputation
+	if type(rival) ~= "table" or not rival[2] or rival[1] == o.factionID then return nil end
+	local value = Reputation(rival[1])
+	return value and value >= rival[2] and rival[1] or nil
+end
+-- What to know before starting on a reputation, and ATT's own advice on how to earn it. Only for the details: not cheap.
+function E.ReputationNote(o)
+	local lines, names = {}, {}
+	for _, id in ipairs(RIVALS[o.factionID] or {}) do names[#names + 1] = FactionName(id) end
+	if #names > 0 then lines[1] = "Careful: raising this can lower " .. table.concat(names, ", ") .. "." end
+	local tooltip, advice = Read(o, "OnTooltip"), {}
+	if type(tooltip) == "function" then pcall(tooltip, o, advice) end
+	for _, line in ipairs(advice) do
+		local left, right = ns.Text(line.left), ns.Text(line.right)
+		if left and left ~= "" and #lines < 7 then
+			-- "3 / 40 (37)": only what is left matters
+			local more = right and right:match("%((%d+)%)%s*$")
+			lines[#lines + 1] = "- " .. strtrim(left) .. (more and ": " .. more .. " more" or "")
+		end
+	end
+	return #lines > 0 and table.concat(lines, "\n") or nil
+end
+
+---------------------------------------------------------------------------
+-- Legacy points: the game keeps them as the level of a reward track
+---------------------------------------------------------------------------
+local function LegacyConstant(name)
+	local list = Constants and Constants.LegacyConsts
+	return list and list[name]
+end
+function E.LegacyPoints()
+	local track, majors = LegacyConstant("LEGACY_REWARD_TRACK_FACTION_ID"), C_MajorFactions
+	if not (track and majors and majors.GetCurrentRenownLevel) then return nil end
+	local ok, points = pcall(majors.GetCurrentRenownLevel, track)
+	return ok and ns.Num(points) or nil
+end
+-- { points, rewards = { { at, name } }, next }, or nil when the game doesn't say
+function E.Legacy()
+	local points, majors = E.LegacyPoints(), C_MajorFactions
+	if not (points and majors.GetRenownLevels and majors.GetRenownRewardsForLevel) then return nil end
+	local track = LegacyConstant("LEGACY_REWARD_TRACK_FACTION_ID")
+	local ok, levels = pcall(majors.GetRenownLevels, track)
+	local legacy = { points = points, rewards = {} }
+	for _, info in ipairs(ok and type(levels) == "table" and levels or {}) do
+		local at = ns.Num(info.level)
+		local found, rewards = pcall(majors.GetRenownRewardsForLevel, track, at)
+		local names = {}
+		for _, reward in ipairs(at and found and type(rewards) == "table" and rewards or {}) do
+			names[#names + 1] = ns.Text(reward.name) or reward.itemID and (E.Name({ itemID = reward.itemID })) or nil
+		end
+		if #names > 0 then
+			local reward = { at = at, name = table.concat(names, ", ") }
+			legacy.rewards[#legacy.rewards + 1] = reward
+			if at > points then legacy.next = legacy.next or reward end
+		end
+	end
+	return #legacy.rewards > 0 and legacy or nil
+end
+local function LegacyWorth(achievement)
+	local currency = LegacyConstant("LEGACY_POINTS_TRAIT_CURRENCY_ID")
+	if not (currency and C_Traits and C_Traits.GetTraitCurrencyForAchievement) then return 0 end
+	local ok, worth = pcall(C_Traits.GetTraitCurrencyForAchievement, currency, achievement)
+	return ok and ns.Num(worth) or 0
+end
+-- How far an achievement is: "210 of 225" or "3 of 8 done", and from 0 to 1
+local function AchievementProgress(id)
+	if not (GetAchievementNumCriteria and GetAchievementCriteriaInfo) then return nil, 0 end
+	local ok, amount = pcall(GetAchievementNumCriteria, id)
+	amount = ok and ns.Num(amount) or 0
+	local done = 0
+	for index = 1, amount do
+		local read, _, _, completed, have, need = pcall(GetAchievementCriteriaInfo, id, index)
+		if not read then return nil, 0 end
+		have, need = ns.Num(have), ns.Num(need)
+		if amount == 1 then
+			if not (have and need and need > 1) then return nil, 0 end
+			return Big(have) .. " of " .. Big(need), have / need
+		end
+		if completed then done = done + 1 end
+	end
+	if amount == 0 then return nil, 0 end
+	return done .. " of " .. amount .. " done", done / amount
+end
+-- What still gives a Legacy point, closest to done first
+function E.LegacyLeft()
+	local left = {}
+	for id, list in pairs(ns.att.GetRawFieldContainer and ns.att.GetRawFieldContainer("achievementID") or {}) do
+		local object
+		for _, o in ipairs(list) do if o.key == "achievementID" then object = o break end end
+		if object and GetAchievementInfo and LegacyWorth(id) > 0 then
+			local ok, _, _, _, completed = pcall(GetAchievementInfo, id)
+			if ok and not completed then
+				local text, part = AchievementProgress(id)
+				left[#left + 1] = { o = object, text = text, part = part, id = tonumber(id) or 0 }
+			end
+		end
+	end
+	table.sort(left, function(a, b)
+		if a.part ~= b.part then return a.part > b.part end
+		return a.id < b.id
+	end)
+	return left
+end
+-- A quest which only opens at a number of points: ATT has it in its description
+local function LegacyNeeded(quest)
+	local text = rawget(quest, "description")
+	return type(text) == "string" and tonumber(text:match("(%d+) Legacy Points")) or nil
+end
+
+-- Reputations, achievements, titles and PvP ranks have no spot to walk to; they show how far you are instead
+local function DescribeEarned(thing, o)
+	thing.status = "progress"
+	if o.locked then
+		thing.status, thing.reason = "locked", "This is closed off for your character."
+	elseif thing.kind == "reputation" then
+		thing.reason = StandingText(o)
+	elseif thing.kind == "achievement" then
+		local id = o.achievementID
+		local ok, _, _, _, _, _, _, _, text = pcall(GetAchievementInfo or function() end, id)
+		text = ok and ns.Text(text) or nil
+		local progress = AchievementProgress(id)
+		local parts = {}
+		if progress then parts[1] = progress .. "." end
+		if text and text ~= "" then parts[#parts + 1] = text end
+		if #parts > 0 then thing.reason = table.concat(parts, " ") end
+		local worth = LegacyWorth(id)
+		if worth > 0 then thing.note = worth == 1 and "Gives a Legacy point." or "Gives " .. worth .. " Legacy points." end
+		-- for defeating a boss: that does have a place
+		local parent, depth, boss = o.sourceParent or o.parent, 0, nil
+		while parent and depth < 25 do
+			depth = depth + 1
+			if parent.key == "encounterID" then boss = boss or parent
+			elseif parent.key == "instanceID" then
+				if boss then
+					thing.status, thing.instance, thing.verb = "dungeon", parent, "Defeat"
+					thing.who, thing.whoKey = E.Name(boss), "e" .. tostring(boss.encounterID)
+					thing.points = CoordPoints(parent.coords)
+				end
+				break
+			elseif parent.key == "mapID" then break end
+			parent = parent.sourceParent or parent.parent
+		end
+	else
+		local parent = o.sourceParent or o.parent
+		if o.key == "pvpRankID" then thing.reason = "Earned by fighting other players."
+		elseif parent and (parent.key == "factionID" or parent.key == "achievementID" or parent.key == "pvpRankID") then
+			thing.reason = "Comes with " .. (E.Name(parent)) .. "."
+		end
+	end
 end
 
 ---------------------------------------------------------------------------
@@ -352,6 +560,8 @@ end
 local function Lacking(o)
 	local npc, lacks = WrongSide(o), nil
 	if npc then lacks = { faction = OtherSide(npc) == "Alliance" and 2 or 1, npc = npc } end
+	local rival = ChosenRival(o)
+	if rival then lacks = lacks or {} lacks.rival = rival end
 	-- (without Account Mode ATT leaves out the rest by itself)
 	if not AccountMode() then return lacks end
 	local filters = ns.att.Modules.Filter and ns.att.Modules.Filter.Filters or {}
@@ -379,6 +589,7 @@ local function CanDo(character, lacks, questID)
 	if lacks.classes and not Has(lacks.classes, character.classID) then return false end
 	if lacks.faction and lacks.faction ~= character.factionID then return false end
 	if lacks.races and not Has(lacks.races, character.raceID) then return false end
+	if lacks.rival and character.Factions and character.Factions[lacks.rival] then return false end
 	if lacks.skill and not (character.Professions and character.Professions[lacks.skill]) then return false end
 	if lacks.gear then
 		local usable = ns.att.Presets[character.class]
@@ -409,6 +620,7 @@ local function OtherReason(lacks, questID)
 		local skill = ns.att.SearchForObject("professionID", lacks.skill, "key")
 		parts[#parts + 1] = "Needs " .. (skill and E.Name(skill) or "a profession you don't have") .. "."
 	end
+	if lacks.rival then parts[#parts + 1] = "This character chose " .. FactionName(lacks.rival) .. "." end
 	if lacks.gear then parts[#parts + 1] = "Your class can't wear this." end
 	if lacks.missed then parts[#parts + 1] = "This character can't get it any more." end
 	local able = {}
@@ -459,6 +671,12 @@ function E.QuestStatus(quest)
 	if #E.Missing(quest) > 0 then return "blocked" end
 	local level = LevelNeeded(quest)
 	if level > (ns.Num(UnitLevel("player")) or 1) then return "level", "Come back at level " .. level .. "." end
+	local points = LegacyNeeded(quest)
+	if points then
+		local have = E.LegacyPoints()
+		if not have then return "points", "This needs " .. points .. " Legacy points." end
+		if have < points then return "points", "This needs " .. points .. " Legacy points. You have " .. have .. "." end
+	end
 	local faction = ReputationNeeded(quest)
 	if faction then return "rep", "You need a better standing with " .. faction .. "." end
 	return "ready"
@@ -623,6 +841,8 @@ function E.Describe(o)
 			end
 			parent = parent.parent
 		end
+	elseif EARNED[thing.kind] then
+		DescribeEarned(thing, o)
 	else
 		thing.points = CoordPoints(o.coords)
 		if thing.kind == "explore" then
@@ -772,7 +992,7 @@ local BETTER = E.STATUS
 -- The same answer as E.Describe gives with "locked", but cheap enough to ask for every Thing there is.
 local function Missed(o)
 	if o.key == "questID" then return o.locked and not OnQuest(o.questID) and true or false end
-	if o.key ~= "explorationID" and o.key ~= "flightpathID" then
+	if o.key ~= "explorationID" and o.key ~= "flightpathID" and not EARNED[Kind(o)] then
 		local parent, depth = o.sourceParent or o.parent, 0
 		while parent and depth < 25 do
 			depth = depth + 1

@@ -104,7 +104,7 @@ end
 ---------------------------------------------------------------------------
 local DEFAULTS = {
 	arrow = true, scale = 1, minimap = {}, mapPins = true, sayDone = true, progress = true,
-	kinds = { quest = true, explore = true, flight = true, look = true, recipe = true, special = true, other = true },
+	kinds = { quest = true, explore = true, flight = true, look = true, recipe = true, special = true, reputation = true, achievement = true, title = true, other = true },
 }
 local function Defaults(target, source)
 	for key, value in pairs(source) do
@@ -178,6 +178,11 @@ events:SetScript("OnEvent", function(_, event, arg)
 		ATTCompassDB = ATTCompassDB or {}
 		ATTCompassCharDB = ATTCompassCharDB or {}
 		ns.db, ns.char = ATTCompassDB, ATTCompassCharDB
+		-- (these three were part of "Everything else" before)
+		local kinds = type(ns.db.kinds) == "table" and ns.db.kinds
+		if kinds and kinds.other == false and kinds.reputation == nil then
+			kinds.reputation, kinds.achievement, kinds.title = false, false, false
+		end
 		Defaults(ns.db, DEFAULTS)
 		ns.char.hidden = ns.char.hidden or {}
 		ns.db.sides = ns.db.sides or {} -- [NPC] = "Alliance" or "Horde", as seen in the game

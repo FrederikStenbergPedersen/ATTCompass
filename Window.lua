@@ -136,6 +136,12 @@ local function ZonesEntries()
 	end)
 	local entries = {}
 	if E.overall and W.search == "" then entries[1] = { type = "zone", count = E.overall, overall = true } end
+	local legacy = W.search == "" and E.Legacy()
+	if legacy then
+		local last = legacy.rewards[#legacy.rewards].at
+		entries[#entries + 1] = { type = "zone", legacy = legacy,
+			count = { place = { id = "legacy", name = "Legacy points" }, have = math.min(legacy.points, last), total = last, other = 0, ready = 0, kinds = {} } }
+	end
 	if #zones > 0 then entries[#entries + 1] = { type = "head", text = "Zones, most to do first", amount = #zones } end
 	for _, entry in ipairs(zones) do entries[#entries + 1] = entry end
 	if #dungeons > 0 then entries[#entries + 1] = { type = "head", text = "Dungeons and raids", amount = #dungeons } end
@@ -156,7 +162,7 @@ local function Guide(entry)
 	if not entry then return end
 	if entry.type == "stop" then E.SetTarget(entry.stop)
 	elseif entry.type == "thing" then E.SetTarget(E.StopFor(entry.thing))
-	elseif entry.overall then return
+	elseif entry.overall or entry.legacy then return
 	elseif entry.type == "zone" then W.ShowPlace(entry.count.place) return end
 	W.Refresh(true)
 end
@@ -271,7 +277,12 @@ local function PaintRow(row, entry)
 		row.sub:SetText(entry.suggested and (entry.distance and T.Yards(entry.distance) .. " away" or "On another continent") or "")
 		row.bar:SetShown(not entry.suggested)
 		row.bar:Set(count)
-		if entry.overall then
+		if entry.legacy then
+			row.bar.text:SetText(entry.legacy.points .. (entry.legacy.points == 1 and " point" or " points"))
+			row.bar.check:Hide()
+			row.right:SetText(entry.legacy.next and "Next reward at " .. entry.legacy.next.at or "Every reward reached")
+			T.Paint(row.right, C.accent)
+		elseif entry.overall then
 			row.right:SetText(E.Percent(count))
 			T.Paint(row.right, C.accent)
 		elseif count.ready > 0 and not count.place.instance then
@@ -382,7 +393,24 @@ local function PaintDetail()
 	local title, status, color, what, where, note, listHead = "", "", C.accent, "", nil, nil, nil
 	local lines = {}
 	detail.point, detail.guiding = nil, false
-	if entry.type == "zone" then
+	if entry.legacy then
+		local legacy = entry.legacy
+		title, status = "Legacy points", "Shared by all your characters"
+		what = "You have " .. legacy.points .. "."
+		if legacy.next then what = what .. " " .. (legacy.next.at - legacy.points) .. " more for " .. legacy.next.name .. "." end
+		what = what .. "\n"
+		for _, reward in ipairs(legacy.rewards) do
+			what = what .. "\n" .. (legacy.points >= reward.at and T.Hex(C.green) or T.Hex(C.dim)) .. reward.at .. ":  " .. reward.name .. "|r"
+		end
+		local left = E.LegacyLeft()
+		if #left > 0 then
+			listHead = "What still gives a point (" .. #left .. ")"
+			for _, challenge in ipairs(left) do
+				lines[#lines + 1] = { thing = { o = challenge.o, kind = "achievement", key = E.Key(challenge.o) },
+					text = (E.Name(challenge.o)) .. (challenge.text and "  " .. T.Hex(C.dim) .. challenge.text .. "|r" or "") }
+			end
+		end
+	elseif entry.type == "zone" then
 		local count = entry.count
 		title = count.place.name
 		status = count.place.instance and "Dungeon or raid" or "Another zone, you are not there now"
@@ -409,7 +437,7 @@ local function PaintDetail()
 		local stop = entry.stop
 		local info = E.STATUS[thing.status]
 		status = info.label
-		color = info.doable and C.green or thing.status == "locked" and C.red or C.orange
+		color = info.doable and C.green or thing.status == "progress" and C.accent or thing.status == "locked" and C.red or C.orange
 		local points, who = thing.points, thing.who
 		if stop then
 			title = E.Instruction(stop)
@@ -441,6 +469,7 @@ local function PaintDetail()
 		local cost = thing.o.cost
 		if type(cost) == "number" and GetCoinTextureString then note = "Costs " .. GetCoinTextureString(cost) .. (note and ("\n" .. note) or "") end
 		note = note or thing.note
+		if thing.kind == "reputation" and thing.status == "progress" then note = E.ReputationNote(thing.o) end
 		local hint = ns.Text(thing.o.description)
 		if hint then note = (note and (note .. "\n") or "") .. hint end
 		local point, distance = E.Nearest(points, E.PlayerWorld())
@@ -473,7 +502,7 @@ local function PaintDetail()
 	detail.listHead:SetText(listHead or "")
 	local isZone = entry.type == "zone"
 	local forOther = not isZone and (entry.thing or entry.stop.lead).status == "other"
-	detail.guide:SetShown(isZone and not entry.overall or not isZone and detail.point ~= nil and not forOther)
+	detail.guide:SetShown(isZone and not entry.overall and not entry.legacy or not isZone and detail.point ~= nil and not forOther)
 	detail.map:SetShown(not isZone and detail.point ~= nil)
 	detail.hide:SetShown(not isZone)
 	detail.att:SetShown(not isZone)
