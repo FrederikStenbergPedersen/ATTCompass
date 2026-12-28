@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.13.0
+
+- The arrow follows the way on foot: around mountains, water and walls, from bend to bend, and the distance is what you really walk. Needs the addon Shortest Path Forever, which knows where you can walk. Without it, or when it has no answer, the arrow points straight at the step as before. You can switch it off in the options.
+- With a way to follow, "You're here" no longer shows when the step is right next to you but still a long walk, such as on top of a cliff.
+- For a step with several spots, the arrow keeps to the one it is leading you to, instead of changing its mind along the way.
+- A welcome window: what Compass does, the button that opens it, and which free addons make it better (Questie and Shortest Path Forever), with an example on the map of what each one adds, and whether you have them. Everyone sees it once, and again only when there is a new addon to tell you about. You find it again in the options or with `/compass addons`.
+
 ## 0.12.0
 
 - The item a quest needs is right next to the arrow, with its cooldown and charges. One click uses it. In combat the game doesn't let addons change such a button, so it follows when the fight is over.

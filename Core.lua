@@ -105,7 +105,7 @@ end
 -- Start-up and events
 ---------------------------------------------------------------------------
 local DEFAULTS = {
-	arrow = true, model = true, arrowText = true, task = true, hints = true, travel = true, questItem = true, nearby = true, arrowScale = 1, listScale = 1, listRows = 6, listFolded = false,
+	arrow = true, model = true, arrowText = true, task = true, hints = true, travel = true, path = true, questItem = true, nearby = true, arrowScale = 1, listScale = 1, listRows = 6, listFolded = false,
 	progress = true, mapPins = true, routeLine = false, minimap = { hide = false }, sayDone = true, scale = 1,
 	kinds = { quest = true, explore = true, flight = true, look = true, recipe = true, special = true, reputation = true, achievement = true, title = true, other = true },
 }
@@ -240,6 +240,7 @@ local OPTIONS = {
 	{ "model", "Show who to look for", "A picture of the creature or person next to the arrow.", "arrow" },
 	{ "questItem", "Show the item a quest needs", "Next to the arrow, one click to use it. The game doesn't let addons change such a button in combat, so it follows when the fight is over.", "arrow" },
 	{ "travel", "Lead to flights, boats and zeppelins", "When a step is far away, the arrow first leads you to the quickest ride. Off: always straight to the step.", "arrow" },
+	{ "path", "Follow the way on foot", "The arrow leads you around mountains, water and walls, and the distance is what you really walk. Needs Shortest Path Forever. Off, or without that addon: straight to the step.", "arrow" },
 	{ "size", "Size of the arrow", "The arrow and what belongs to it.", "arrow", "arrowScale" },
 	{ "head", "Steps" },
 	{ "nearby", "Show the steps", "How far the zone is, every step to scroll through, and above it in boxes what you can do now. Drag it to where you want it. Off: the arrow says what to do." },
@@ -256,6 +257,7 @@ local OPTIONS = {
 	{ "head", "Window and messages" },
 	{ "sayDone", "Say when something is done", "A short message above the arrow that fades by itself." },
 	{ "size", "Size of the window", "The Compass window itself.", nil, "scale" },
+	{ "button", "Welcome window", "Show it", "Which free addons make Compass better, what each one adds, and whether you have them.", function() ns.ShowAddons() end },
 	{ "button", "Moved something out of sight?", "Put everything back", "Puts the window, the arrow and the steps back where they started." },
 }
 local function Get(key)
@@ -285,7 +287,7 @@ local function BuildOptions()
 	for _, option in ipairs(OPTIONS) do
 		local key, name, tip, needs, size = unpack(option, 1, 5)
 		if key == "head" then layout:AddInitializer(CreateSettingsListSectionHeaderInitializer(name))
-		elseif key == "button" then layout:AddInitializer(CreateSettingsButtonInitializer(name, tip, ns.ResetPlaces, needs, true))
+		elseif key == "button" then layout:AddInitializer(CreateSettingsButtonInitializer(name, tip, size or ns.ResetPlaces, needs, true))
 		else
 			local row
 			if key == "size" then
@@ -364,6 +366,8 @@ SlashCmdList.ATTCOMPASS = function(message)
 		ns.Fire("SCALE")
 	elseif command == "options" or command == "config" then
 		ns.OpenOptions()
+	elseif command == "addons" or command == "welcome" then
+		ns.ShowAddons()
 	elseif command == "stop" then
 		ns.Engine.StopGuiding()
 		ns.Print("Stopped. Pick \"Guide me there\" on anything, or type /compass arrow, to bring the arrow back.")
@@ -391,7 +395,7 @@ SlashCmdList.ATTCOMPASS = function(message)
 			stop and stop.point and table.concat(stop.point, " ") or "none", stop and stop.distance and ns.Theme.Yards(stop.distance) or "none",
 			me and "known" or "unknown", ns.Num(GetPlayerFacing and GetPlayerFacing()) and "known" or "unknown"))
 	elseif command == "help" then
-		ns.Print("/compass - open the window; /compass options - all options; /compass route - start or stop the route through this zone; /compass stop - stop guiding; /compass unhide - bring back everything you hid; /compass arrow - show or hide the arrow; /compass steps - show or hide the steps; /compass scale 1.1 - resize; /compass reset - undo hidden steps and moved windows; /compass debug - show errors")
+		ns.Print("/compass - open the window; /compass options - all options; /compass addons - addons that make Compass better; /compass route - start or stop the route through this zone; /compass stop - stop guiding; /compass unhide - bring back everything you hid; /compass arrow - show or hide the arrow; /compass steps - show or hide the steps; /compass scale 1.1 - resize; /compass reset - undo hidden steps and moved windows; /compass debug - show errors")
 	else
 		ATTCompass_Toggle()
 	end

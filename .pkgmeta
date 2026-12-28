@@ -9,6 +9,7 @@ required-dependencies:
 
 optional-dependencies:
   - questie
+  - shortest-path-forever
 
 ignore:
   - README.md

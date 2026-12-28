@@ -139,7 +139,7 @@ function M.Update()
 	local zoom = map.GetCanvasScale and ns.Num(map:GetCanvasScale()) or 1
 	if zoom <= 0 then zoom = 1 end
 	UpdateSteps(map:GetMapID(), canvas, zoom)
-	local point = M.shown or (ns.db.arrow and E.target and E.Nearest(E.target.points, E.PlayerWorld()))
+	local point = M.shown or (ns.db.arrow and E.target and (ns.Arrow.Point() or E.Nearest(E.target.points, E.PlayerWorld())))
 	local x, y
 	if point then x, y = OnMap(point, map:GetMapID()) end
 	if not x then pin:Hide() return end
@@ -176,6 +176,7 @@ ns.On("UPDATED", function() M.Update() end)
 -- Minimap button. MinimapButtonButton collects it too: either through LibDBIcon or by its name
 ---------------------------------------------------------------------------
 local ICON = "Interface\\Icons\\INV_Misc_Spyglass_03"
+M.ICON = ICON
 local function Click(_, button)
 	if button == "RightButton" then
 		ns.db.arrow = not ns.db.arrow

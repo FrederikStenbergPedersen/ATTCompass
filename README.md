@@ -4,7 +4,7 @@ A simple "what do I do next?" window and arrow for **WoW Forever**, on top of [A
 
 ALL THE THINGS (ATT) knows everything there is to collect. ATT Compass turns that into the next step: who to talk to, where they are, and what you get there.
 
-**ATT is required.** Compass reads its data live, so new items and quests show up when ATT is updated. Questie is optional: when it is installed, Compass also uses its positions, and it knows where NPCs that walk around go, so the arrow can lead you along their way.
+**ATT is required.** Compass reads its data live, so new items and quests show up when ATT is updated. Questie is optional: when it is installed, Compass also uses its positions, and it knows where NPCs that walk around go, so the arrow can lead you along their way. [Shortest Path Forever](https://www.curseforge.com/wow/addons/shortest-path-forever) is optional too: with it, the arrow follows the way on foot around mountains, water and walls.
 
 This is an independent addon. It is not made by the ATT team.
 
@@ -26,6 +26,7 @@ This is an independent addon. It is not made by the ATT team.
 |---|---|
 | `/compass` | Open or close the window |
 | `/compass options` | Open the options |
+| `/compass addons` | Show the welcome window: which addons make Compass better, and whether you have them |
 | `/compass route` | Start or stop the route through this zone |
 | `/compass arrow` | Show or hide the arrow |
 | `/compass steps` | Show or hide the steps |
@@ -45,7 +46,8 @@ All options are in the game under Options > AddOns > ATT Compass, or behind the 
 
 ## Good to know
 
-- Distances and routes are straight lines. They don't know about mountains, water, or floors above and below you.
+- The arrow only knows the way on foot with Shortest Path Forever installed. In combat it can't look up a new way, so the arrow keeps to the last one.
+- The order of a route, and the distances in the lists, are always straight lines. They don't know about mountains, water, or floors above and below you.
 - The addon's own text is in English only.
 - Compass only knows your other characters once you have logged in to them with ATT on.
 

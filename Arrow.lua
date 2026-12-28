@@ -5,7 +5,7 @@ local C = T.color
 local A = {}
 ns.Arrow = A
 
-local ARRIVED, AROUND = 12, 80 -- yards
+local ARRIVED, AROUND, DETOUR = 12, 80, 60 -- yards
 local hud, point, nextLook
 local atan2 = math.atan2
 
@@ -105,13 +105,34 @@ function A.Follow(stop, me)
 	return path[walk.goal], true
 end
 
+-- The closest spot of a step. On your way to one you keep it: the way around a mountain first brings you closer to others,
+-- and the arrow would send you back and forth. Unless one is right next to you
+local BESIDE = 30
+local held
+local function Choose(stop, me)
+	local best, distance = E.Nearest(stop.points, me)
+	if held and held.key == stop.key and held.spot ~= best and me and not (distance and distance <= BESIDE) then
+		for _, spot in ipairs(stop.points or {}) do
+			if spot[1] == held.spot[1] and spot[2] == held.spot[2] and spot[3] == held.spot[3] then
+				local world = E.World(spot)
+				if world and ns.Path.Lead(me, world) and (E.Distance(me, spot) or 0) > ARRIVED then return spot end
+				break
+			end
+		end
+	end
+	held = best and { key = stop.key, spot = best } or nil
+	return best
+end
+-- (for the map, which marks the same spot)
+function A.Point() return point end
+
 function A.Tick()
 	local stop = E.target
 	if not stop then return end
 	local me = E.PlayerWorld()
 	-- several spawns or a moving player: the closest one can change
 	if not point or #(stop.points or {}) > 1 and GetTime() >= (nextLook or 0) then
-		point = E.Nearest(stop.points, me)
+		point = Choose(stop, me)
 		nextLook = GetTime() + 1
 	end
 	local place = point and E.MapName(point[1])
@@ -125,7 +146,7 @@ function A.Tick()
 	if ride then
 		to, words, near = ride.from.world, E.RideText(ride), 25
 		distance = math.sqrt((to[2] - me[2]) ^ 2 + (to[3] - me[3]) ^ 2)
-		if distance <= near then
+		if distance <= near and not ns.Path.Detour(me, to, DETOUR) then
 			Show("Here")
 			hud.sub:SetText(T.Hex(C.green) .. "You're here|r  " .. words)
 			return
@@ -141,7 +162,7 @@ function A.Tick()
 	-- (nobody recorded where: the place the quest came from)
 	if stop.lead.around then
 		if not ride then words = "from where you took it" end
-		if distance <= AROUND then
+		if not ride and distance <= AROUND then
 			Show("Here")
 			hud.sub:SetText("Around here, see your quest log")
 			return
@@ -153,11 +174,17 @@ function A.Tick()
 		to = spot
 		distance = math.sqrt((to[2] - me[2]) ^ 2 + (to[3] - me[3]) ^ 2)
 	elseif walking then distance = 0 end
-	if distance <= ARRIVED and not spot then
+	-- on foot: to the next bend, and the distance is the whole way
+	local bend, left
+	if not walking then bend, left = ns.Path.Lead(me, to) end
+	-- (right there, but above you, below you or behind a wall: not yet. Unless you have them in sight)
+	local apart = left and left > DETOUR and (ride or not E.Sees(E.Creature(stop)))
+	if distance <= ARRIVED and not spot and not apart then
 		Show("Here")
 		hud.sub:SetText(walking and not found and AMBLES or T.Hex(C.green) .. "You're here|r")
 		return
 	end
+	if bend then to, distance = bend, math.max(left, distance) end
 	local away = T.Yards(distance)
 	if words ~= "" then words = "  " .. words end
 	hud.sub:SetText(walking and AMBLES or away .. words)
