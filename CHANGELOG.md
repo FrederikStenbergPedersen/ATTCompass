@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.2
+
+- A quest with a timer now goes before everything else, also when its next step is in another zone, until it is done or you skip it. Your step shows how much time is left.
+- Some quests need something that only another quest gives you, such as the antidote for Need for a Cure. Compass now sends you to that other quest first, step by step, and tells you what it is for. Before, it pointed at where you took the quest.
+- A quest you failed says so, and leads back to where you can take it again.
+
 ## 0.13.1
 
 - What you can do around your step no longer pops in and out while you run around there, for example looking for a rare next to a river with quest enemies. It appears when you come close and stays until you really leave, or your step is somewhere else. The order stays the same too.

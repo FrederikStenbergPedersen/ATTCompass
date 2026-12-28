@@ -13,7 +13,7 @@ This is an independent addon. It is not made by the ATT team.
 - **An arrow that leads you there:** which way, how far, and a picture of who to look for. With Shortest Path Forever it follows the way on foot, around mountains, water and walls. Next to it is the item a quest needs, one click to use it.
 - **Your steps on screen:** how far the zone is, and every step in order to scroll through. Each has its own color and sign for what to do (turn in, kill a rare, buy, explore) and the icons of what you get.
 - **What you can do right now:** in boxes above the steps: your step in full, and what else there is to do around it, with what is still missing and who has it. They stay put while you run around there.
-- **Guide me through this zone:** one area at a time: everything there, handed in, then on to the next. A quest with enemies all over the zone waits until you are done near them.
+- **Guide me through this zone:** one area at a time: everything there, handed in, then on to the next. A quest with enemies all over the zone waits until you are done near them. A quest with a timer goes before everything else.
 - **Travel help:** when a step is far away, the arrow first leads you to the quickest flight, boat or zeppelin.
 - **Your goal:** finish everything on this character, or everything on your account. The arrow, the route, the lists and the bars follow it. For your account it also shows which of your characters can do what is left.
 - **The whole game:** lists of everything here, in all zones and dungeons, with what is done and what is still missing, and a search through all of it.

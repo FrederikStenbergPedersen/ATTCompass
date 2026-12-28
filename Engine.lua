@@ -342,6 +342,15 @@ local function ReadyToTurnIn(id)
 	local check = ns.att.IsQuestReadyForTurnIn or C_QuestLog.ReadyForTurnIn
 	return check and check(id) and true or false
 end
+local function Failed(id) return C_QuestLog.IsFailed and C_QuestLog.IsFailed(id) and true or false end
+-- Quests against the clock: how many seconds are left, or nil
+function E.TimeLeft(id)
+	local ok, timers = pcall(function() return C_QuestLog.GetQuestTimers and C_QuestLog.GetQuestTimers() end)
+	for _, timer in ipairs(ok and type(timers) == "table" and timers or {}) do
+		local left = ns.Num(timer.questID) == id and ns.Num(timer.questTimer)
+		if left and left > 0 then return left end
+	end
+end
 local function Done(id) return ns.att.IsQuestFlaggedCompleted(id) and true or false end
 -- Two goals: this character having everything it can get, and the account having everything. ATT can count what another
 -- character did as collected here too, but it tells them apart: 1 is this character, 2 is another one.
@@ -956,9 +965,38 @@ local function ObjectivePlace(quest, finished)
 		end
 	end
 end
+-- Some quests need something that only another quest gives: an antidote from someone who wants poison for it first. ATT
+-- keeps such a quest inside the one that needs it. The step is then that quest, wherever it is: one to hand in goes
+-- before one you are on, and that before a new one.
+local function Helper(quest, finished, depth)
+	if depth >= 3 then return nil end
+	local best
+	for _, other in ipairs(quest.g or {}) do
+		local helps = false
+		for _, child in ipairs(other.key == "questID" and other.g or {}) do
+			helps = helps or child.key == "objectiveID" and child.questID == quest.questID and not finished[child.objectiveID]
+		end
+		if helps and (OnQuest(other.questID) or other.repeatable or not Done(other.questID)) and ns.att.CurrentCharacterFilters(other) then
+			local chain = E.Chain(other)
+			-- (some are only offered while you are on the quest that needs it: then it is open now)
+			local open = chain[1].questID == quest.questID and chain[2] == other
+			local first = open and other or chain[1]
+			if first.questID ~= quest.questID then
+				local step = {}
+				PlaceQuest(step, first, depth + 1, open)
+				if E.STATUS[step.status].doable and step.points and not step.around and (not best or E.STATUS[step.status].order < E.STATUS[best.status].order) then
+					best = step
+					best.viaQuest = step.viaQuest or first
+				end
+			end
+		end
+	end
+	return best
+end
 -- Where the current step of a quest is
-PlaceQuest = function(thing, quest)
+PlaceQuest = function(thing, quest, depth, open)
 	thing.status, thing.reason = E.QuestStatus(quest)
+	if open and thing.status == "blocked" then thing.status = "ready" end
 	local id = quest.questID
 	if thing.status == "turnin" then
 		thing.verb = "Turn in to"
@@ -976,7 +1014,23 @@ PlaceQuest = function(thing, quest)
 		local ok, objectives = pcall(C_QuestLog.GetQuestObjectives, id)
 		for index, objective in ipairs(ok and objectives or {}) do finished[index] = objective.finished end
 		thing.whoKey = "q" .. id
+		if Failed(id) then
+			thing.points = CoordPoints(quest.coords)
+			for _, npc in IDs(quest.qg, quest.qgs) do
+				if not thing.points then UsePlace(thing, "n", npc) end
+				break
+			end
+			thing.around, thing.failed = thing.points and true or nil, true
+			thing.note = "You failed this quest. Abandon it in your quest log, then take it again here."
+			return
+		end
 		local place = ObjectivePlace(quest, finished)
+		local step = not place and Helper(quest, finished, depth or 0)
+		if step then
+			for key, value in pairs(step) do thing[key] = value end
+			thing.helps = quest
+			return
+		end
 		if place then
 			thing.points, thing.who, thing.several = place.points, place.who, place.several
 			thing.whoKind, thing.whoID = place.whoKind, place.whoID
@@ -1096,7 +1150,7 @@ function E.Describe(o)
 		end
 	end
 	-- something for another character? (not what is already in this one's quest log)
-	if thing.status ~= "active" and thing.status ~= "turnin" and (thing.status ~= "locked" or AccountMode()) then
+	if thing.status ~= "active" and thing.status ~= "turnin" and not thing.helps and (thing.status ~= "locked" or AccountMode()) then
 		local lacks = Lacking(o)
 		if not lacks and thing.status == "locked" and AccountMode() then lacks = { missed = true } end
 		if lacks then
@@ -1671,6 +1725,7 @@ local function OnGround(ground, world) return ground[math.floor(world[2] / CELL)
 -- Lower is better, in "yards worth walking"
 local EFFORT = { quest = 0, explore = 0, flight = -150, special = 250, recipe = 350, look = 450, other = 350 }
 local HELD = 700 -- something for on the side, while there is more to do near it
+local AGAINST_CLOCK = 10000000 -- a quest with a timer goes before everything else, also in another zone
 local function Score(stop)
 	-- what the arrow can lead to comes before what it can't
 	local score = stop.distance or stop.point and 500000 or 1000000
@@ -1687,6 +1742,7 @@ local function Score(stop)
 	score = score + best + (stop.held and HELD or 0)
 	score = score - math.min(#stop.things - 1, 6) * 90
 	score = score - math.min(stop.unlocks, 6) * 70
+	if stop.timed then score = score - AGAINST_CLOCK + stop.timed end
 	return score
 end
 
@@ -1721,7 +1777,7 @@ function E.Stops(report, from)
 		local again = account and E.Shared(thing)
 		thing.needed = again and thing.o.key == "questID" and needed[thing.o.questID] or nil
 		-- (what is already in the quest log stays a step)
-		thing.leave = again and not thing.needed and thing.status ~= "active" and thing.status ~= "turnin" or nil
+		thing.leave = again and not thing.needed and thing.status ~= "active" and thing.status ~= "turnin" and not thing.helps or nil
 	end
 	for _, thing in ipairs(report.things) do
 		local inDungeon = report.place.instance and thing.status == "dungeon"
@@ -1768,6 +1824,12 @@ function E.Stops(report, from)
 		-- some quests of a zone start somewhere else, and a finished one can belong anywhere
 		stop.away = not report.place.instance and (stop.lead.elsewhere or stop.point and PlaceOf(stop.point[1]) ~= report.place.id) and true or false
 		stop.place = report.place
+		for _, thing in ipairs(not report.place.instance and stop.points and stop.things or {}) do
+			for _, quest in ipairs({ thing.helps or false, thing.viaQuest or false, thing.o.key == "questID" and thing.o or false }) do
+				local left = quest and OnQuest(quest.questID) and E.TimeLeft(quest.questID)
+				if left and left < (stop.timed or math.huge) then stop.timed, stop.timedQuest = left, quest end
+			end
+		end
 	end
 	for _, stop in ipairs(sides) do
 		ns.Breathe()
@@ -1846,7 +1908,7 @@ local function PlanNodes(report, stops, from)
 		end
 		opens[id] = Node({ "t" .. id }, Spots(finish.points), { last }) or (not finish.points and last) or nil
 	end
-	local taken = {}
+	local taken, helped = {}, {}
 	for _, stop in ipairs(stops) do
 		local node = Node({}, Spots(stop.points))
 		if node then
@@ -1855,6 +1917,7 @@ local function PlanNodes(report, stops, from)
 			for _, thing in ipairs(stop.things) do
 				local quest = thing.viaQuest or thing.o.key == "questID" and thing.o
 				local id = quest and quest.questID
+				if thing.helps then helped[#helped + 1] = { thing.helps, id } end
 				if id then
 					local letter = thing.status == "turnin" and "t" or thing.status == "active" and "o" or "a"
 					node.tags[#node.tags + 1] = letter .. id
@@ -1868,6 +1931,14 @@ local function PlanNodes(report, stops, from)
 	for id, info in pairs(taken) do
 		ns.Breathe()
 		if info[3] == "t" then opens[id] = info[2] else Ahead(info[1], info[2], info[3] == "o") end
+	end
+	-- a quest that waited for another one can be handed in after it
+	for _, info in ipairs(helped) do
+		local quest, node = info[1], opens[info[2]]
+		if node and not taken[quest.questID] then
+			taken[quest.questID] = { quest, node, "o" }
+			Ahead(quest, node, true)
+		end
 	end
 	-- the quests that open on the way
 	local level = ns.Num(UnitLevel("player")) or 1
@@ -2333,6 +2404,11 @@ function E.Route(report, stops, from, first)
 		stop.routed = nil
 		if stop.distance and not stop.away and not ns.session.skipped[stop.key] then open[#open + 1] = stop else rest[#rest + 1] = stop end
 	end
+	-- a quest against the clock goes first, whatever the shortest walk is
+	local hurry = {}
+	for _, stop in ipairs(stops) do if stop.timed and stop.distance and not ns.session.skipped[stop.key] then hurry[#hurry + 1] = stop end end
+	table.sort(hurry, function(a, b) if a.timed ~= b.timed then return a.timed < b.timed end return a.key < b.key end)
+	if hurry[1] then first = hurry[1].key end
 	local nodes, fixed = PlanNodes(report, open, from), nil
 	for _, node in ipairs(nodes) do if first and node.stop and node.stop.key == first then fixed = node end end
 	local seq = AreaByArea(report, BestWalk(nodes, from, fixed), from, fixed)
@@ -2347,6 +2423,11 @@ function E.Route(report, stops, from, first)
 	-- (a step whose position belongs to another map of this zone still counts)
 	for _, stop in ipairs(open) do if not stop.routed then stop.routed = true route[#route + 1] = stop end end
 	for _, stop in ipairs(rest) do route[#route + 1] = stop end
+	for i = #hurry, 1, -1 do
+		for index, stop in ipairs(route) do if stop == hurry[i] then table.remove(route, index) break end end
+		hurry[i].routed = true
+		table.insert(route, 1, hurry[i])
+	end
 	Number(route)
 	return route
 end
@@ -2359,7 +2440,7 @@ function E.QuestLog()
 		local info = C_QuestLog.GetInfo(index)
 		local id = info and not info.isHeader and ns.Num(info.questID)
 		if id and id > 0 then
-			quests[#quests + 1] = id .. (ReadyToTurnIn(id) and "!" or "")
+			quests[#quests + 1] = id .. (ReadyToTurnIn(id) and "!" or Failed(id) and "x" or "") .. (E.TimeLeft(id) and "@" or "")
 			local ok, objectives = pcall(C_QuestLog.GetQuestObjectives, id)
 			for number, objective in ipairs(ok and type(objectives) == "table" and objectives or {}) do
 				if objective.finished then quests[#quests + 1] = "+" .. number end
@@ -2370,15 +2451,15 @@ function E.QuestLog()
 	return table.concat(quests, " "), table.concat(counts, " ")
 end
 
--- Finished quests in the log which belong to other zones still deserve a stop
-local function AddFinishedQuests(report)
+-- Finished quests in the log which belong to other zones still deserve a stop, and so does one against the clock
+local function AddFinishedQuests(report, timedOnly)
 	if not (C_QuestLog.GetNumQuestLogEntries and C_QuestLog.GetInfo) then return end
 	local listed = {}
 	for _, thing in ipairs(report.things) do listed[thing.key] = true end
 	for index = 1, (C_QuestLog.GetNumQuestLogEntries()) or 0 do
 		local info = C_QuestLog.GetInfo(index)
 		local id = info and not info.isHeader and ns.Num(info.questID)
-		if id and id > 0 and not listed["questID:" .. id] and ReadyToTurnIn(id) then
+		if id and id > 0 and not listed["questID:" .. id] and (not timedOnly and ReadyToTurnIn(id) or not report.place.instance and E.TimeLeft(id)) then
 			local quest = FindQuest(id)
 			if quest and quest.key == "questID" then
 				local ok, thing = pcall(E.Describe, quest)
@@ -2462,7 +2543,7 @@ function E.OnTour() return E.here and ns.char.tour and ns.char.tour.id == E.here
 local function TourSteps(skippedToo)
 	local steps = {}
 	for _, stop in ipairs(E.tourStops or {}) do
-		if stop.points and not stop.away and (skippedToo or not Skipped(stop)) then steps[#steps + 1] = stop end
+		if stop.points and (stop.timed or not stop.away) and (skippedToo or not Skipped(stop)) then steps[#steps + 1] = stop end
 	end
 	return steps
 end
@@ -2540,7 +2621,7 @@ function E.TargetDone(stop)
 	local quest = thing.viaQuest or (thing.o.key == "questID" and thing.o) or nil
 	if E.Collected(thing.o) then return true end
 	if not quest then return false end
-	return Done(quest.questID) or E.QuestStatus(quest) ~= thing.status
+	return Done(quest.questID) and not thing.helps or E.QuestStatus(quest) ~= thing.status
 end
 
 -- What was collected since the last look at this zone
@@ -2577,6 +2658,7 @@ function E.Refresh()
 		if tour and not (place and place.instance) then
 			local other = E.PlaceForMap(tour.map)
 			local scan = other and E.Scan(other)
+			if scan then AddFinishedQuests(scan, true) end
 			return { here = report, tour = tour, steps = scan and Ordered(scan, E.Stops(scan, me), me) or {} }
 		end
 		return { here = report }
@@ -2648,8 +2730,15 @@ function E.Follow()
 	ns.Fire("MOVED")
 end
 ns.On("READY", function()
+	local clock
 	local function Again()
 		E.Follow()
+		-- (the time that is left also changes while you stand still)
+		local left = E.Clock(E.target)
+		if left ~= clock then
+			clock = left
+			ns.Fire("MOVED")
+		end
 		C_Timer.After(2, Again)
 	end
 	Again()
@@ -3090,6 +3179,13 @@ function E.Goods(stop)
 	end
 	return goods
 end
+-- "42 minutes" for a step against the clock
+function E.Clock(stop)
+	local left = stop and stop.timedQuest and E.TimeLeft(stop.timedQuest.questID)
+	if not left then return nil end
+	local minutes = math.floor(left / 60)
+	return minutes < 1 and "less than a minute" or minutes == 1 and "1 minute" or minutes .. " minutes"
+end
 -- What the title of a step leaves unsaid, as { label, text, cost, dim }. Never the same words twice.
 -- brief: without the names and ATT's hint, for where those are shown anyway.
 local MAX_NAMES = 3
@@ -3106,6 +3202,9 @@ function E.Lines(stop, brief)
 	end
 	local quest = lead.viaQuest or lead.kind == "quest" and lead.o or nil
 	local more = lead.several and " and others like it" or ""
+	local left = E.Clock(stop)
+	if left then Say(left, "Time left: ") end
+	if lead.helps then Say((E.Name(lead.helps)), "Needed for: ") end
 	local label
 	if lead.status == "active" then label = nil
 	elseif lead.status == "turnin" then label = mixed and "Hand in and pick up" or "Hand in"

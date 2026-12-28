@@ -353,10 +353,11 @@ local function PaintRow(row, entry)
 		-- (for another character only what holds for anyone)
 		if thing.startItem and (entry.member or not thing.reason and thing.status ~= "blocked") then sub = "Starts from an item" .. (thing.who and ". " .. E.Source(thing) or "")
 		elseif entry.member and thing.kind == "quest" then sub = thing.who and "Pick up from " .. thing.who or thing.points and T.Where(thing.points[1]) or "Quest"
-		elseif entry.member then sub = thing.viaQuest and "Reward from " .. (E.Name(thing.viaQuest)) or thing.who and thing.verb and thing.verb .. " " .. thing.who or E.KIND_LABEL[thing.kind]
+		elseif entry.member then sub = thing.viaQuest and not thing.helps and "Reward from " .. (E.Name(thing.viaQuest)) or thing.who and thing.verb and thing.verb .. " " .. thing.who or E.KIND_LABEL[thing.kind]
 		elseif thing.status == "blocked" then
 			sub = "First: " .. (E.Name(E.Chain(thing.viaQuest or thing.o)[1]))
 		elseif thing.reason then sub = thing.reason
+		elseif thing.helps then sub = "First: " .. (E.Name(thing.viaQuest))
 		elseif thing.viaQuest then sub = "Reward from " .. (E.Name(thing.viaQuest))
 		elseif thing.kind == "explore" then sub = "Walk there to discover it"
 		elseif thing.who then sub = thing.verb .. " " .. thing.who
@@ -573,6 +574,7 @@ local function PaintDetail()
 				end
 			elseif thing.reason then what = thing.reason
 			elseif HELP[thing.status] then what = HELP[thing.status]
+			elseif thing.helps then what = "For " .. (E.Name(thing.helps)) .. " you need something from another quest: " .. (E.Name(thing.viaQuest)) .. "."
 			elseif thing.viaQuest then what = "Reward from the quest " .. (E.Name(thing.viaQuest)) .. "."
 			elseif thing.kind == "explore" then what = "Walk into this area to discover it."
 			else what = E.Instruction({ lead = thing, things = { thing }, who = who }) .. "." end
