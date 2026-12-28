@@ -1,0 +1,19 @@
+## Interface: 16001, 16002
+## Title: ATT Compass
+## Notes: Companion for ALL THE THINGS: a simple "what do I do next?" window, zone routes and an arrow.
+## Version: 0.8.0
+## Category: Collections
+## X-License: MIT
+## Dependencies: AllTheThings
+## OptionalDeps: Questie, QuestieDB
+## SavedVariables: ATTCompassDB
+## SavedVariablesPerCharacter: ATTCompassCharDB
+## IconTexture: Interface\Icons\INV_Misc_Spyglass_03
+## AddonCompartmentFunc: ATTCompass_Toggle
+
+Core.lua
+Engine.lua
+Theme.lua
+Window.lua
+Arrow.lua
+Map.lua

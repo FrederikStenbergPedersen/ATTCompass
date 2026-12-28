@@ -1,0 +1,55 @@
+# All The Things Companion - ATT Compass
+
+A simple "what do I do next?" window and arrow for **WoW Forever**, on top of [ALL THE THINGS](https://www.curseforge.com/wow/addons/all-the-things).
+
+ALL THE THINGS (ATT) knows everything there is to collect. ATT Compass turns that into the next step: who to talk to, where they are, and what you get there.
+
+**ATT is required.** Compass reads its data live, so new items and quests show up when ATT is updated. Questie is optional: when it is installed, Compass also uses its positions.
+
+This is an independent addon. It is not made by the ATT team.
+
+## What it does
+
+- **What's next:** the steps you can do now in your zone, best first.
+- **Guide me through this zone:** the arrow leads you from step to step along a short walk through the whole zone.
+- **An arrow that says what to do:** which recipe to buy, which quest to pick up, what is still missing.
+- **Travel help:** flight paths you know, boats and zeppelins.
+- **Progress for this character:** with ATT's Account Mode on, "Done on this character" and "Fully complete" are shown separately, and steps that need another character say which of yours could do them.
+- **Search** through everything you are missing, in every zone and dungeon.
+- Skip or hide any step, and bring it back later.
+
+## Commands
+
+| Command | |
+|---|---|
+| `/compass` | Open or close the window |
+| `/compass route` | Start or stop the route through this zone |
+| `/compass arrow` | Show or hide the arrow |
+| `/compass progress` | Show or hide the progress bar |
+| `/compass stop` | Stop guiding |
+| `/compass scale 1.1` | Resize the window, arrow and progress bar |
+| `/compass unhide` | Bring back everything you hid |
+| `/compass reset` | Bring back hidden steps and reset the positions on screen |
+| `/compass debug` | Show details for a bug report |
+
+There is also a minimap button, and two key bindings under "ATT Compass".
+
+## Installing by hand
+
+1. Download `ATTCompass-v….zip` from the [latest release](https://github.com/FrederikStenbergPedersen/ATTCompass/releases/latest), not "Source code".
+2. Unzip it into `World of Warcraft\_forever_\Interface\AddOns`, so that you get a folder called `ATTCompass` there.
+3. Install ALL THE THINGS too, and restart the game.
+
+## Good to know
+
+- Distances and routes are straight lines. They don't know about mountains or water.
+- The addon's own text is in English only.
+- Compass only knows your other characters once you have logged in to them with ATT on.
+
+## Reporting a problem
+
+Please include what `/compass debug` prints, the zone you were in, and your ATT version.
+
+## Licence
+
+[MIT](LICENSE)

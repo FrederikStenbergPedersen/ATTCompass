@@ -1,0 +1,8 @@
+<Bindings>
+	<Binding name="ATTCOMPASS_TOGGLE" category="ATT Compass">
+		ATTCompass_Toggle()
+	</Binding>
+	<Binding name="ATTCOMPASS_SKIP" category="ATT Compass">
+		ATTCompass_SkipStep()
+	</Binding>
+</Bindings>

@@ -1,0 +1,15 @@
+package-as: ATTCompass
+
+manual-changelog:
+  filename: CHANGELOG.md
+  markup-type: markdown
+
+required-dependencies:
+  - all-the-things
+
+optional-dependencies:
+  - questie
+
+ignore:
+  - README.md
+  - CHANGELOG.md
