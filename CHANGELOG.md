@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.11.0
+
+- Smarter routes: a route now looks ahead. It knows a quest brings objectives and a trip back, and that it can open the next one, so you empty a town before you leave it and do what is close together in one go.
+- Your goal: choose per character what you want to finish, everything on this character or everything on your account. It stands above the tabs, with how far the whole game is, and the arrow, the route, the lists, the map and the bars all follow it. A quest another character did never counts as done on this one.
+- For the account goal, "Everything here" ends with who can do the rest: which of your characters can do what this one can't, with a list for each. A click on the progress bar on screen opens the choice of a goal.
+- The arrow tells you what the title doesn't: who drops the item that starts a quest, what a quest will ask of you (with Questie), what to buy, how many quests it opens, and ATT's own hint when there is one.
+- A picture of who to look for next to the arrow.
+- The line of your route on the world map was hidden behind the map itself. It works now, and is off until you turn it on in the options.
+- The arrow reacts right after you finish an objective or hand in a quest, instead of a few seconds later. Counts such as 3/10 below it are always up to date.
+- Options: a page of its own in the game under Options > AddOns, also behind the cogwheel in the window and /compass options. Choose what the arrow shows, whether it leads to flights and boats, what is on the maps, the minimap button, messages, and a separate size for the window, the arrow and the progress bar.
+
 ## 0.10.0
 
 - Reputations have their own place under "Show" and in the overview, with your standing, the goal and how to earn them. They are no longer part of a route.

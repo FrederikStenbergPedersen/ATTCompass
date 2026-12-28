@@ -68,7 +68,7 @@ function A.Tick()
 	local facing = Facing(me)
 	-- far away: first to the flight master, boat or zeppelin
 	local to, words, near = point and E.World(point), place and T.Hex(C.faint) .. place .. "|r", ARRIVED
-	local ride = me and to and Ride(me)
+	local ride = ns.db.travel and me and to and Ride(me)
 	if ride then
 		to, words, near = ride.from.world, E.RideText(ride), 25
 		distance = math.sqrt((to[2] - me[2]) ^ 2 + (to[3] - me[3]) ^ 2)
@@ -106,18 +106,30 @@ function A.Tick()
 	if off < 0.1 then hud.sub:SetText(T.Hex(C.green) .. away .. "|r  " .. words) end
 end
 
--- "Recipe: Elixir of Wisdom, 12s" or "Bear Paw: 3/10"
-local MAX_GOODS = 3
+-- What the title leaves unsaid: "Pick up: Cutting Teeth", "Recipe: Elixir of Wisdom  12s", "Bear Paw: 3/10"
 local function GoodsText(stop)
-	local goods, lines = E.Goods(stop), {}
-	-- never "and 1 more": then there is room for that one too
-	local count = #goods <= MAX_GOODS + 1 and #goods or MAX_GOODS
-	for i = 1, count do
-		local cost = goods[i].cost and GetCoinTextureString and ns.Text(GetCoinTextureString(goods[i].cost))
-		lines[i] = goods[i].name .. (cost and "  " .. cost or "")
+	if not ns.db.arrowText then return "" end
+	local lines = {}
+	for i, line in ipairs(E.Lines(stop)) do
+		local cost = line.cost and GetCoinTextureString and ns.Text(GetCoinTextureString(line.cost))
+		lines[i] = line.dim and T.Hex(C.dim) .. line.text .. "|r" or T.Hex(C.dim) .. line.label .. "|r" .. line.text .. (cost and "  " .. cost or "")
 	end
-	if #goods > count then lines[#lines + 1] = T.Hex(C.dim) .. "and " .. (#goods - count) .. " more|r" end
 	return table.concat(lines, "\n")
+end
+-- Who to look for, left of the arrow
+local portrait
+local function Portrait(stop)
+	local creature = ns.db.model and E.Creature(stop)
+	if not (creature and hud.model and hud.model.SetCreature) then
+		if hud.model then hud.model:Hide() end
+		portrait = nil
+		return
+	end
+	hud.model:Show()
+	if creature == portrait then return end
+	portrait = creature
+	hud.model:ClearModel()
+	if not pcall(hud.model.SetCreature, hud.model, creature) then hud.model:Hide() end
 end
 function A.Update()
 	if not hud then return end
@@ -128,6 +140,7 @@ function A.Update()
 	hud:Show()
 	E.waiting = false
 	hud.title:SetText(E.Instruction(stop))
+	Portrait(stop)
 	local goods = GoodsText(stop)
 	hud.goods:SetText(goods)
 	hud.stretch(goods ~= "" and (hud.goods:GetStringHeight() or 0) + 4 or 0)
@@ -158,8 +171,20 @@ ns.On("LOADED", function()
 	hud.goods:SetWordWrap(true)
 	hud.goods:SetSpacing(3)
 	hud.stretch = T.Shade(hud, 48)
+	local ok, model = pcall(CreateFrame, "PlayerModel", nil, hud)
+	if ok and model then
+		hud.model = model
+		model:SetSize(64, 64)
+		model:SetPoint("BOTTOM", hud, "TOP", -64, -52)
+		model:EnableMouse(false)
+		-- head and shoulders; the model arrives a moment after asking for it
+		local function Frame() if model.SetPortraitZoom then model:SetPortraitZoom(0.7) end end
+		model:SetScript("OnModelLoaded", Frame)
+		model:SetScript("OnShow", Frame)
+		model:Hide()
+	end
 	hud.close = T.IconButton(hud, 14, "common-icon-redx", "Interface\\RaidFrame\\ReadyCheck-NotReady",
-		"Stop guiding and hide this. It comes back when you pick \"Guide me through this zone\" or \"Guide me there\", or tick \"Show the arrow\" in the window.", function()
+		"Stop guiding and hide this. It comes back when you pick \"Guide me through this zone\" or \"Guide me there\", or tick \"Show the arrow\" in the window or the options.", function()
 			GameTooltip:Hide()
 			E.StopGuiding()
 			ns.Window.Refresh(true)
@@ -189,8 +214,7 @@ ns.On("LOADED", function()
 	end)
 	hud:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	T.Movable(hud, hud, "arrowPoint")
-	T.Place(hud, "arrowPoint", "TOP", 0, -150)
-	hud:SetScale(ns.db.scale)
+	T.Scale(hud, "arrowPoint", ns.db.arrowScale, "TOP", 0, -150)
 	local since = 0
 	hud:SetScript("OnUpdate", function(_, elapsed)
 		since = since + elapsed
@@ -201,8 +225,7 @@ ns.On("LOADED", function()
 	A.frame = hud
 end)
 ns.On("SCALE", function()
-	hud:SetScale(ns.db.scale)
-	T.Place(hud, "arrowPoint", "TOP", 0, -150)
+	T.Scale(hud, "arrowPoint", ns.db.arrowScale, "TOP", 0, -150)
 end)
 ns.On("TARGET", A.Update)
 
@@ -239,9 +262,12 @@ ns.On("LOADED", function()
 		local name = E.Name(things[1].o)
 		toast.title:SetText("Done: " .. name .. (#things > 1 and " and " .. (#things - 1) .. " more" or ""))
 		local mine = report.total - report.other
-		if report.have >= report.total then toast.sub:SetText(report.place.name .. (E.AccountMode() and " is fully complete!" or " is finished!"))
-		elseif report.have >= mine then toast.sub:SetText("This character is done in " .. report.place.name .. ". " .. report.other .. " left for others")
-		else toast.sub:SetText(report.have .. " of " .. mine .. " in " .. report.place.name) end
+		if report.any >= report.total and report.have >= mine then toast.sub:SetText(report.place.name .. " is fully complete!")
+		elseif E.Goal() == "own" and report.have >= mine then toast.sub:SetText(E.Me() .. " is done in " .. report.place.name .. ". " .. (report.total - report.any) .. " left for your account")
+		else
+			local have, total = E.Progress(report)
+			toast.sub:SetText(have .. " of " .. total .. " in " .. report.place.name .. ", " .. E.GoalName())
+		end
 		age = 0
 		toast:SetAlpha(1)
 		toast:Show()
@@ -256,10 +282,8 @@ local function PaintProgress()
 	local report = E.here
 	if not (ns.db.progress and ns.ready and report) then panel:Hide() return end
 	panel:Show()
-	panel.title:SetText(report.place.name)
-	panel.bar:Set(report, E.AccountMode() and " on this character" or nil)
-	panel.others:SetText(report.other > 0 and report.other .. " more for other characters" or "")
-	panel.stretch(report.other > 0 and 14 or 0)
+	panel.title:SetText(report.place.name .. ", " .. E.GoalName())
+	panel.bar:Set(report)
 	if report.total == 0 then panel.bar.text:SetText("Nothing to collect here") end
 	local count = 0
 	for _, stop in ipairs(E.stops or {}) do if not stop.away and not ns.session.skipped[stop.key] then count = count + 1 end end
@@ -279,10 +303,10 @@ local function PaintProgress()
 end
 ns.On("LOADED", function()
 	panel = CreateFrame("Button", nil, UIParent)
-	panel:SetSize(250, 60)
+	panel:SetSize(280, 60)
 	panel:SetFrameStrata("MEDIUM")
 	panel:Hide()
-	panel.stretch = T.Shade(panel, 0)
+	T.Shade(panel, 0)
 	panel.title = T.WorldText(panel, "GameFontNormal", nil, "CENTER")
 	panel.title:SetPoint("TOPLEFT", 24, -5)
 	panel.title:SetPoint("TOPRIGHT", -24, -5)
@@ -292,47 +316,44 @@ ns.On("LOADED", function()
 	panel.sub = T.WorldText(panel, "GameFontHighlightSmall", nil, "CENTER")
 	panel.sub:SetPoint("TOPLEFT", 4, -42)
 	panel.sub:SetPoint("TOPRIGHT", -4, -42)
-	panel.others = T.WorldText(panel, "GameFontHighlightSmall", C.dim, "CENTER")
-	panel.others:SetPoint("TOPLEFT", 4, -57)
-	panel.others:SetPoint("TOPRIGHT", -4, -57)
 	panel.close = T.IconButton(panel, 10, "common-icon-redx", "Interface\\RaidFrame\\ReadyCheck-NotReady",
-		"Hide this. To bring it back, tick \"Progress bar\" in the window.", function()
+		"Hide this. To bring it back, tick \"Progress bar\" in the window or the options.", function()
 			GameTooltip:Hide()
 			ns.db.progress = false
 			ns.Fire("TARGET")
 		end)
 	panel.close:SetPoint("TOPRIGHT", -4, -2)
 	panel:RegisterForClicks("LeftButtonUp")
-	panel:SetScript("OnClick", function() ns.Window.Toggle() end)
+	-- the bar opens your goals, the rest of it the window
+	panel:SetScript("OnClick", function(self) if self.bar:IsMouseOver() then ns.Window.ShowGoals() else ns.Window.Toggle() end end)
 	panel:SetScript("OnEnter", function(self)
 		local report = E.here
 		if not report then return end
 		GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
 		GameTooltip:SetText(report.place.name)
-		if E.AccountMode() then GameTooltip:AddLine("What this character can get" .. (report.other > 0 and ", and what is left for others" or ""), 0.75, 0.75, 0.75, true) end
+		for _, line in ipairs(T.Goals(report)) do GameTooltip:AddLine(line) end
+		GameTooltip:AddLine(" ")
 		for _, kind in ipairs(E.KINDS) do
 			local part = report.kinds[kind]
 			if part and part.total > 0 then
-				local mine = part.total - part.other
-				local color = part.have >= mine and C.green or C.text
-				GameTooltip:AddDoubleLine(E.KIND_PLURAL[kind], part.have .. " of " .. mine .. (part.other > 0 and "  " .. T.Hex(C.faint) .. "+" .. part.other .. " others|r" or ""), 1, 1, 1, color[1], color[2], color[3])
+				local have, total = E.Progress(part)
+				local color = have >= total and C.green or C.text
+				if total > 0 then GameTooltip:AddDoubleLine(E.KIND_PLURAL[kind], have .. " of " .. total, 1, 1, 1, color[1], color[2], color[3]) end
 			end
 		end
 		if E.overall then
 			GameTooltip:AddLine(" ")
 			GameTooltip:AddDoubleLine("Everything in the game", E.Percent(E.overall), 1, 0.82, 0, 1, 1, 1)
 		end
-		GameTooltip:AddLine("Click to open the window, drag to move", 0.43, 0.46, 0.52, true)
+		GameTooltip:AddLine("Click the bar to choose what to work on, the rest for the window. Drag to move", 0.43, 0.46, 0.52, true)
 		GameTooltip:Show()
 	end)
 	panel:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	T.Movable(panel, panel, "progressPoint")
-	T.Place(panel, "progressPoint", "TOP", 0, -30)
-	panel:SetScale(ns.db.scale)
+	T.Scale(panel, "progressPoint", ns.db.progressScale, "TOP", 0, -30)
 	A.progress = panel
 end)
 ns.On("SCALE", function()
-	panel:SetScale(ns.db.scale)
-	T.Place(panel, "progressPoint", "TOP", 0, -30)
+	T.Scale(panel, "progressPoint", ns.db.progressScale, "TOP", 0, -30)
 end)
 for _, event in ipairs({ "UPDATED", "TARGET", "MOVED" }) do ns.On(event, function() PaintProgress() end) end

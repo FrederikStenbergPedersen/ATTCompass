@@ -14,7 +14,7 @@ This is an independent addon. It is not made by the ATT team.
 - **Guide me through this zone:** the arrow leads you from step to step along a short walk through the whole zone.
 - **An arrow that says what to do:** which recipe to buy, which quest to pick up, what is still missing.
 - **Travel help:** flight paths you know, boats and zeppelins.
-- **Progress for this character:** with ATT's Account Mode on, "Done on this character" and "Fully complete" are shown separately, and steps that need another character say which of yours could do them.
+- **Goals:** choose what you want to finish, everything on this character or everything on your account. The arrow, the route, the lists and the bars follow it. For your account it also shows which of your characters can do what is left.
 - **Search** through everything you are missing, in every zone and dungeon.
 - Skip or hide any step, and bring it back later.
 
@@ -23,6 +23,7 @@ This is an independent addon. It is not made by the ATT team.
 | Command | |
 |---|---|
 | `/compass` | Open or close the window |
+| `/compass options` | Open the options |
 | `/compass route` | Start or stop the route through this zone |
 | `/compass arrow` | Show or hide the arrow |
 | `/compass progress` | Show or hide the progress bar |
@@ -32,7 +33,7 @@ This is an independent addon. It is not made by the ATT team.
 | `/compass reset` | Bring back hidden steps and reset the positions on screen |
 | `/compass debug` | Show details for a bug report |
 
-There is also a minimap button, and two key bindings under "ATT Compass".
+All options are in the game under Options > AddOns > ATT Compass, or behind the cogwheel in the window. There is also a minimap button, and two key bindings under "ATT Compass".
 
 ## Installing by hand
 

@@ -80,6 +80,7 @@ function T.Inset(parent, inside, left, top, right, bottom)
 	shade:SetColorTexture(0, 0, 0, 0.45)
 	shade:SetAllPoints()
 	Edges(inset, 0.6)
+	return inset
 end
 
 local function Tip(frame)
@@ -173,20 +174,18 @@ function T.Bar(parent, height)
 	bar.text:SetPoint("CENTER")
 	bar.check = T.Picture(bar, height + 5, "common-icon-checkmark", "Interface\\RaidFrame\\ReadyCheck-Ready", "OVERLAY")
 	bar.check:SetPoint("CENTER", bar, "RIGHT", -height / 2 - 2, 0)
-	-- Measures what this character can do. Gold: more to do. Blue: done here, the rest is for other characters.
-	-- Green with a check: nothing left for anyone.
-	function bar:Set(count, what)
-		local have, mine = count.have, count.total - count.other
-		local done, account = have >= mine, ns.Engine.AccountMode()
-		self:SetMinMaxValues(0, math.max(1, mine))
-		self:SetValue(done and math.max(1, mine) or have)
-		if not done then self:SetStatusBarColor(0.72, 0.5, 0.12)
-		elseif count.other > 0 then self:SetStatusBarColor(0.16, 0.42, 0.75)
-		else self:SetStatusBarColor(0.2, 0.65, 0.2) end
-		self.check:SetShown(done and account and count.other == 0 and count.total > 0)
-		if done and count.other > 0 then self.text:SetText(have == 0 and "Nothing for this character" or "Done on this character")
-		elseif done and account and count.total > 0 then self.text:SetText("Fully complete")
-		else self.text:SetText(have .. " of " .. mine .. (what or "")) end
+	-- Gold while there is more to do for the goal, green with a check when there isn't. goal: the one you are working on,
+	-- unless another one is given
+	function bar:Set(count, what, goal)
+		local have, total = ns.Engine.Progress(count, goal)
+		local done, complete = have >= total, (count.any or count.have) >= count.total
+		self:SetMinMaxValues(0, math.max(1, total))
+		self:SetValue(done and math.max(1, total) or have)
+		if done then self:SetStatusBarColor(0.2, 0.65, 0.2) else self:SetStatusBarColor(0.72, 0.5, 0.12) end
+		self.check:SetShown(done and total > 0)
+		if not done then self.text:SetText(have .. " of " .. total .. (what or ""))
+		elseif complete then self.text:SetText(count.total > 0 and "Fully complete" or have .. " of " .. total)
+		else self.text:SetText(total == 0 and "Nothing for " .. ns.Engine.Me() or "Done on " .. ns.Engine.Me()) end
 	end
 	return bar
 end
@@ -235,6 +234,17 @@ function T.Place(frame, key, point, x, y)
 	if saved then frame:SetPoint(saved[1], UIParent, saved[2], saved[3], saved[4]) else frame:SetPoint(point, UIParent, point, x, y) end
 end
 
+-- Another size, at the same spot of the screen: positions are measured in the size of the frame itself
+function T.Scale(frame, key, scale, point, x, y)
+	local saved = ns.db[key]
+	if saved and frame.scaledTo and frame.scaledTo ~= scale then
+		saved[3], saved[4] = saved[3] * frame.scaledTo / scale, saved[4] * frame.scaledTo / scale
+	end
+	frame.scaledTo = scale
+	frame:SetScale(scale)
+	T.Place(frame, key, point, x / scale, y / scale)
+end
+
 function T.Yards(distance)
 	if not distance then return "" end
 	if distance >= 1000 then return ("%.1fk yd"):format(distance / 1000) end
@@ -245,6 +255,15 @@ function T.Where(point)
 	return ("%s  %.1f, %.1f"):format(ns.Engine.MapName(point[1]), point[2], point[3])
 end
 
+-- Both goals in words, the one you are working on in gold
+function T.Goals(count)
+	local E, lines = ns.Engine, {}
+	for i, goal in ipairs({ "own", "account" }) do
+		local have, total = E.Progress(count, goal)
+		lines[i] = T.Hex(goal == E.Goal() and C.accent or C.dim) .. (goal == "own" and E.Me() or "Your account") .. " has " .. have .. " of " .. total .. "|r"
+	end
+	return lines
+end
 -- The game's own tooltip for a Thing
 function T.ThingTooltip(owner, thing)
 	local o = thing.o

@@ -5,7 +5,8 @@ local C = T.color
 local W = { view = "next", search = "" }
 ns.Window = W
 
-local WIDTH, HEIGHT, LEFT, LIST, DETAIL, ROW = 820, 540, 14, 456, 296, 42
+-- STRIP: the line with your goal, above everything it decides about
+local WIDTH, HEIGHT, LEFT, LIST, DETAIL, ROW, STRIP = 820, 580, 14, 456, 296, 42, 40
 local frame, list, detail, header
 local HELP = {
 	turnin = "You finished this quest. Hand it in.", active = "This quest is in your log.",
@@ -64,27 +65,51 @@ local function NextEntries()
 	return entries
 end
 
+-- For the account goal: which of your characters can do what this one can't
+local function AddWho(entries, report)
+	if E.Goal() ~= "account" or report.other == 0 or W.search ~= "" then return end
+	local team = E.Team(report)
+	if not team then
+		entries[#entries + 1] = { type = "head", text = ns.failed.team and "Your other characters could not be read" or "Looking at your other characters..." }
+		return
+	end
+	local able = {}
+	for _, member in ipairs(team.members) do
+		if member.help > 0 then able[#able + 1] = { type = "who", id = member.id, title = member.name, sub = "Level " .. (member.level or "?"), can = member.help, open = member.helpOpen } end
+	end
+	table.sort(able, function(a, b)
+		if a.can ~= b.can then return a.can > b.can end
+		return a.title < b.title
+	end)
+	if #team.none > 0 then able[#able + 1] = { type = "who", id = "none", title = "None of your characters", sub = "Another class, race or side", can = #team.none, open = 0 } end
+	if #able == 0 then return end
+	entries[#entries + 1] = { type = "head", text = "Who can do the rest" }
+	for _, entry in ipairs(able) do entries[#entries + 1] = entry end
+end
+
 local KIND_ORDER = {}
 for index, kind in ipairs(E.KINDS) do KIND_ORDER[kind] = index end
+local GROUPS = { { "left", "Left for this character" }, { "other", "Needs another character" },
+	{ "locked", E.STATUS.locked.label }, { "hidden", "Hidden by you" } }
 local function ZoneEntries(report)
 	local groups = {}
 	for _, thing in ipairs(report.things) do
 		if not thing.elsewhere and ns.db.kinds[thing.kind] ~= false and Matches((E.Name(thing.o)), thing.who) then
-			local status = E.Hidden(thing) and "hidden" or thing.status
-			groups[status] = groups[status] or {}
-			table.insert(groups[status], thing)
+			local group = E.Hidden(thing) and "hidden" or thing.status == "locked" and "locked"
+				or thing.status == "other" and (E.Shared(thing) and "had" or "other") or thing.leave and "had" or "left"
+			groups[group] = groups[group] or {}
+			table.insert(groups[group], thing)
 		end
 	end
-	local order = {}
-	for status, info in pairs(E.STATUS) do order[#order + 1] = { status, info.label, info.order } end
-	order[#order + 1] = { "hidden", "Hidden by you", 99 }
-	table.sort(order, function(a, b) return a[3] < b[3] end)
 	local entries = {}
-	for _, info in ipairs(order) do
+	for _, info in ipairs(GROUPS) do
 		local group = groups[info[1]]
 		if group then
-			entries[#entries + 1] = { type = "head", text = info[2], amount = #group }
+			entries[#entries + 1] = { type = "head", text = info[1] == "left" and (E.Goal() == "account" and "New for your account" or "Left for " .. E.Me()) or info[2], amount = #group }
+			-- what can be done now first
 			table.sort(group, function(a, b)
+				local left, right = E.STATUS[a.status].order, E.STATUS[b.status].order
+				if left ~= right then return left < right end
 				if a.kind ~= b.kind then return KIND_ORDER[a.kind] < KIND_ORDER[b.kind] end
 				if (a.who or "") ~= (b.who or "") then return (a.who or "") < (b.who or "") end
 				return a.key < b.key
@@ -92,6 +117,7 @@ local function ZoneEntries(report)
 			for _, thing in ipairs(group) do entries[#entries + 1] = { type = "thing", thing = thing } end
 		end
 	end
+	AddWho(entries, report)
 	return entries
 end
 
@@ -109,7 +135,7 @@ local function AddFound(entries)
 		for _, thing in ipairs(entry.stop and entry.stop.things or {}) do listed[thing.key] = true end
 	end
 	for _, thing in ipairs(found.things) do
-		if not listed[thing.key] and not thing.o.collected then things[#things + 1] = { type = "thing", thing = thing, found = true } end
+		if not listed[thing.key] and not E.Collected(thing.o) then things[#things + 1] = { type = "thing", thing = thing, found = true } end
 	end
 	if #things == 0 then return end
 	entries[#entries + 1] = { type = "head", text = "Everywhere", amount = found.more > 0 and #things .. " of " .. (#things + found.more) or #things }
@@ -124,13 +150,54 @@ local function HiddenEntries()
 	return entries
 end
 
+-- What another character still has to do. First what your account needs it for. "none": what no character of yours can do.
+local function TeamEntries(report)
+	local team, entries = E.Team(report), {}
+	if not team then return entries end
+	local function Add(title, group)
+		table.sort(group, function(a, b)
+			if a.open ~= b.open then return a.open or false end
+			a, b = a.thing, b.thing
+			if a.kind ~= b.kind then return KIND_ORDER[a.kind] < KIND_ORDER[b.kind] end
+			if (a.who or "") ~= (b.who or "") then return (a.who or "") < (b.who or "") end
+			return a.key < b.key
+		end)
+		if #group > 0 and title then entries[#entries + 1] = { type = "head", text = title, amount = #group } end
+		for _, entry in ipairs(group) do entries[#entries + 1] = entry end
+	end
+	if W.member == "none" then
+		local things = {}
+		for _, thing in ipairs(team.none) do if Matches((E.Name(thing.o)), thing.who) then things[#things + 1] = { type = "thing", thing = thing, open = false } end end
+		Add(nil, things)
+	end
+	for _, member in ipairs(team.members) do
+		if member.id == W.member then
+			local help, rest = {}, {}
+			for _, left in ipairs(member.left) do
+				local thing = left.thing
+				if Matches((E.Name(thing.o)), thing.who) then table.insert(left.help and help or rest, { type = "thing", thing = thing, member = member, shared = left.shared, open = left.open }) end
+			end
+			Add("New for your account, and " .. E.Me() .. " can't do it", help)
+			Add("Everything else left for " .. member.name, rest)
+		end
+	end
+	return entries
+end
+
 local function ZonesEntries()
 	local zones, dungeons = {}, {}
 	for _, count in ipairs(E.counts or {}) do
 		if Matches(count.place.name) then table.insert(count.place.instance and dungeons or zones, { type = "zone", count = count }) end
 	end
+	table.sort(zones, function(a, b)
+		local left, right = E.Ready(a.count), E.Ready(b.count)
+		if left ~= right then return left > right end
+		return a.count.place.name < b.count.place.name
+	end)
 	table.sort(dungeons, function(a, b)
-		local left, right = a.count.total - a.count.other - a.count.have, b.count.total - b.count.other - b.count.have
+		local aHave, aTotal = E.Progress(a.count)
+		local bHave, bTotal = E.Progress(b.count)
+		local left, right = aTotal - aHave, bTotal - bHave
 		if left ~= right then return left > right end
 		return a.count.place.name < b.count.place.name
 	end)
@@ -157,9 +224,11 @@ local function KeyOf(entry)
 	if entry.type == "stop" then return entry.stop.key end
 	if entry.type == "thing" then return entry.thing.key end
 	if entry.type == "zone" then return entry.count.place.id end
+	if entry.type == "who" then return "who:" .. entry.id end
 end
 local function Guide(entry)
 	if not entry then return end
+	if entry.member then return end -- not for the character you are on
 	if entry.type == "stop" then E.SetTarget(entry.stop)
 	elseif entry.type == "thing" then E.SetTarget(E.StopFor(entry.thing))
 	elseif entry.overall or entry.legacy then return
@@ -214,11 +283,18 @@ local function BuildRow(row)
 	row:SetScript("OnEnter", function(self)
 		local entry = self.entry
 		if not entry or entry.type == "head" then return end
-		if entry.type == "thing" then T.ThingTooltip(self, entry.thing) end
+		if entry.type ~= "thing" then return end
+		local thing = entry.thing
+		T.ThingTooltip(self, thing)
+		if entry.shared or not entry.member and E.Shared(thing) then
+			GameTooltip:AddLine(E.DoneBy(thing.o), C.dim[1], C.dim[2], C.dim[3])
+			GameTooltip:Show()
+		end
 	end)
 	row:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	row:SetScript("OnClick", function(self)
 		if not self.entry or self.entry.type == "head" then return end
+		if self.entry.type == "who" then W.ShowMember(self.entry.id) return end
 		local entry, key, now = self.entry, KeyOf(self.entry), GetTime()
 		-- (the list hands out its rows anew on a refresh, so a double click has to be noticed here)
 		local double = W.clicked == key and now - (W.clickedAt or 0) < 0.4
@@ -237,14 +313,14 @@ local function PaintRow(row, entry)
 	row.fill:SetShown(not head and KeyOf(entry) == W.selected)
 	row.bar:Hide()
 	row.mark:Hide()
-	local hidden = entry.type == "thing" and E.Hidden(entry.thing) and true or false
+	local hidden = entry.type == "thing" and not entry.member and E.Hidden(entry.thing) and true or false
 	row.back:SetShown(hidden)
 	if head then
 		row.head:SetText(entry.text .. (entry.amount and ("  " .. T.Hex(C.faint) .. entry.amount .. "|r") or ""))
 		return
 	end
 	T.Paint(row.right, C.dim)
-	local text = entry.type == "zone" and 9 or 46
+	local text = (entry.type == "zone" or entry.type == "who") and 9 or 46
 	if entry.type == "stop" then
 		local stop = entry.stop
 		Icon(row.icon, stop.lead)
@@ -259,7 +335,11 @@ local function PaintRow(row, entry)
 		Icon(row.icon, thing)
 		row.title:SetText((E.Name(thing.o)))
 		local sub
-		if thing.status == "blocked" then
+		-- (for another character only what holds for anyone)
+		if thing.startItem and (entry.member or not thing.reason and thing.status ~= "blocked") then sub = "Starts from an item" .. (thing.who and ". " .. E.Source(thing) or "")
+		elseif entry.member and thing.kind == "quest" then sub = thing.who and "Pick up from " .. thing.who or thing.points and T.Where(thing.points[1]) or "Quest"
+		elseif entry.member then sub = thing.viaQuest and "Reward from " .. (E.Name(thing.viaQuest)) or thing.who and thing.verb and thing.verb .. " " .. thing.who or E.KIND_LABEL[thing.kind]
+		elseif thing.status == "blocked" then
 			sub = "First: " .. (E.Name(E.Chain(thing.viaQuest or thing.o)[1]))
 		elseif thing.reason then sub = thing.reason
 		elseif thing.viaQuest then sub = "Reward from " .. (E.Name(thing.viaQuest))
@@ -268,8 +348,15 @@ local function PaintRow(row, entry)
 		elseif thing.points then sub = T.Where(thing.points[1])
 		else sub = E.KIND_LABEL[thing.kind] end
 		row.sub:SetText(sub)
-		row.right:SetText(entry.found and thing.place.name or thing.kind == "quest" and "" or E.KIND_LABEL[thing.kind])
-		T.Paint(row.right, C.faint)
+		local info = E.STATUS[thing.status]
+		local own = not entry.found and not entry.member and thing.status ~= "other" and thing.status ~= "locked"
+		row.right:SetText(entry.found and thing.place.name or thing.kind ~= "quest" and E.KIND_LABEL[thing.kind] or own and info.label or entry.open and "Can pick up now" or "")
+		T.Paint(row.right, (own and thing.kind == "quest" and info.doable or entry.open) and C.green or C.faint)
+	elseif entry.type == "who" then
+		row.icon:Hide()
+		row.title:SetText(entry.title)
+		row.sub:SetText(entry.sub)
+		row.right:SetText((entry.id == "none" and "Can't do " or "Can do ") .. entry.can .. (entry.open > 0 and ", " .. entry.open .. " right now" or ""))
 	else
 		local count = entry.count
 		row.icon:Hide()
@@ -285,11 +372,11 @@ local function PaintRow(row, entry)
 		elseif entry.overall then
 			row.right:SetText(E.Percent(count))
 			T.Paint(row.right, C.accent)
-		elseif count.ready > 0 and not count.place.instance then
-			row.right:SetText(count.ready .. " to do now")
+		elseif E.Ready(count) > 0 and not count.place.instance then
+			row.right:SetText(E.Ready(count) .. " to do now")
 			T.Paint(row.right, C.accent)
 		else
-			row.right:SetText(count.other > 0 and not entry.suggested and count.other .. " for others" or "")
+			row.right:SetText(E.Goal() == "account" and count.other > 0 and not entry.suggested and count.other .. " for others" or "")
 			T.Paint(row.right, C.faint)
 		end
 	end
@@ -309,7 +396,7 @@ local LINES = 6
 local function BuildDetail(parent)
 	detail = CreateFrame("Frame", nil, parent)
 	detail:SetWidth(DETAIL)
-	detail:SetPoint("TOPRIGHT", -20, -100)
+	detail:SetPoint("TOPRIGHT", -20, -100 - STRIP)
 	detail:SetPoint("BOTTOMRIGHT", -20, 48)
 	detail.empty = T.Text(detail, "GameFontDisable", nil, "CENTER")
 	detail.empty:SetPoint("LEFT", 20, 0)
@@ -415,19 +502,18 @@ local function PaintDetail()
 		title = count.place.name
 		status = count.place.instance and "Dungeon or raid" or "Another zone, you are not there now"
 		if E.here and E.here.place.id == count.place.id then status = "You are here" end
-		what = E.AccountMode() and ("%d of %d on this character."):format(count.have, count.total - count.other) or ("%d of %d collected."):format(count.have, count.total)
-		if count.other > 0 then what = what .. (" %d more for other characters."):format(count.other) end
-		if count.ready > 0 then what = what .. (" %d of the rest can be done right now."):format(count.ready) end
+		what = table.concat(T.Goals(count), "\n")
+		local ready = E.Ready(count)
+		if ready > 0 and not entry.overall then what = what .. "\n\n" .. (ready == 1 and "1 thing can be done right now." or ready .. " things can be done right now.") end
 		detail.guide.label:SetText("See what's left here")
 		if entry.overall then
-			status = E.Percent(count) .. (E.AccountMode() and " done on this character" or " done")
-			what = what:gsub(" %d+ of the rest can be done right now%.", "")
+			status = E.Percent(count) .. " done, " .. E.GoalName()
 			local lines = {}
 			for _, kind in ipairs(E.KINDS) do
 				local part = count.kinds[kind]
-				if part and part.total > part.other then
-					lines[#lines + 1] = E.KIND_PLURAL[kind] .. ": " .. part.have .. " of " .. (part.total - part.other)
-				end
+				local have, total = 0, 0
+				if part then have, total = E.Progress(part) end
+				if total > 0 then lines[#lines + 1] = E.KIND_PLURAL[kind] .. ": " .. have .. " of " .. total end
 			end
 			what = what .. "\n\n" .. table.concat(lines, "\n")
 			note = "Everything ATT lists, also what isn't tied to a zone, such as crafting and world drops. Each thing counts once."
@@ -444,12 +530,16 @@ local function PaintDetail()
 			points, who = stop.points, stop.who
 			listHead = #stop.things == 1 and "What you get" or ("What you get (" .. #stop.things .. ")")
 			for _, other in ipairs(stop.things) do lines[#lines + 1] = { thing = other, text = (E.Name(other.o)) } end
-			-- (one thing is already named under "What you get")
-			what = HELP[thing.status] or #stop.things > 1 and E.Summary(stop) .. "." or ""
-			if stop.unlocks > 0 then note = "Doing this opens up " .. stop.unlocks .. " more quests in this zone." end
+			local said = { HELP[thing.status] }
+			for _, line in ipairs(E.Lines(stop, true)) do said[#said + 1] = (line.label or "") .. line.text end
+			what = table.concat(said, "\n")
 		else
 			title = E.Name(thing.o)
-			if thing.status == "blocked" then
+			if entry.member then
+				status, color = entry.open and entry.member.name .. " can pick this up now" or "Left for " .. entry.member.name, entry.open and C.green or C.accent
+				if thing.viaQuest then what = "Reward from the quest " .. (E.Name(thing.viaQuest)) .. "." end
+				if entry.shared then what = (what ~= "" and what .. "\n" or "") .. E.DoneBy(thing.o) .. "." end
+			elseif thing.status == "blocked" then
 				local quest = thing.viaQuest or thing.o
 				local chain = E.Chain(quest)
 				local first = E.Describe(chain[1])
@@ -466,6 +556,7 @@ local function PaintDetail()
 			elseif thing.kind == "explore" then what = "Walk into this area to discover it."
 			else what = E.Instruction({ lead = thing, things = { thing }, who = who }) .. "." end
 		end
+		if entry.thing and not entry.member and thing.status ~= "other" and thing.status ~= "locked" and E.Shared(thing) then what = what .. (what ~= "" and "\n" or "") .. E.DoneBy(thing.o) .. "." end
 		local cost = thing.o.cost
 		if type(cost) == "number" and GetCoinTextureString then note = "Costs " .. GetCoinTextureString(cost) .. (note and ("\n" .. note) or "") end
 		note = note or thing.note
@@ -501,10 +592,10 @@ local function PaintDetail()
 	detail.note:SetText(note or "")
 	detail.listHead:SetText(listHead or "")
 	local isZone = entry.type == "zone"
-	local forOther = not isZone and (entry.thing or entry.stop.lead).status == "other"
+	local forOther = entry.member or not isZone and (entry.thing or entry.stop.lead).status == "other"
 	detail.guide:SetShown(isZone and not entry.overall and not entry.legacy or not isZone and detail.point ~= nil and not forOther)
 	detail.map:SetShown(not isZone and detail.point ~= nil)
-	detail.hide:SetShown(not isZone)
+	detail.hide:SetShown(not isZone and not entry.member)
 	detail.att:SetShown(not isZone)
 	-- the small buttons share the width
 	local shown, x = {}, 0
@@ -558,8 +649,124 @@ local function PaintDetail()
 end
 
 ---------------------------------------------------------------------------
+-- The goal: a line above the tabs, and the choice behind its button
+---------------------------------------------------------------------------
+local goals, strip
+local GOALS = {
+	own = { "The arrow leads you to everything %s hasn't done yet, also what another character already did.", "Another character never moves this bar." },
+	account = { "The arrow skips what any of your characters already did.", "What %s can't do is under \"Everything here\", with who can." },
+}
+local function GoalTitle(goal) return goal == "account" and "Everything on your account" or "Everything on " .. E.Me() end
+-- How far the whole game is
+local function PaintGame(bar, goal)
+	if E.overall then
+		bar:Set(E.overall, nil, goal)
+		bar.text:SetText("Whole game: " .. E.Percent(E.overall, goal))
+	else
+		bar:SetValue(0)
+		bar.check:Hide()
+		bar.text:SetText("Counting the whole game...")
+	end
+end
+local function BuildStrip(parent)
+	strip = CreateFrame("Frame", nil, parent)
+	strip:SetPoint("TOPLEFT")
+	strip:SetPoint("TOPRIGHT")
+	strip:SetHeight(STRIP)
+	-- one row, on the lines of what is below it: the text above the titles, the bar above the details
+	strip.label = T.Text(strip, "GameFontHighlight", C.dim)
+	strip.label:SetPoint("LEFT", LEFT + 4, 0)
+	strip.label:SetText("Your goal:")
+	strip.title = T.Text(strip, "GameFontNormal")
+	strip.title:SetPoint("LEFT", strip.label, "RIGHT", 6, 0)
+	strip.change = T.Button(strip, "Change", function() W.Choose() end)
+	strip.change:SetPoint("RIGHT", -66, 0)
+	strip.change.tip = "Finish everything on this character, or everything on your account. Each character remembers its own goal."
+	strip.bar = T.Bar(strip, 16)
+	strip.bar:SetPoint("LEFT", WIDTH - 20 - DETAIL, 0)
+	strip.bar:SetPoint("RIGHT", strip.change, "LEFT", -12, 0)
+	strip.title:SetPoint("RIGHT", strip.bar, "LEFT", -12, 0)
+	local rule = T.Rule(strip)
+	rule:SetHeight(1)
+	rule:SetPoint("BOTTOMLEFT", LEFT, 0)
+	rule:SetPoint("BOTTOMRIGHT", -LEFT, 0)
+end
+local function BuildGoals(parent)
+	goals = CreateFrame("Frame", nil, parent)
+	goals:SetPoint("TOPLEFT", LEFT, -66)
+	goals:SetPoint("BOTTOMRIGHT", -20, 44)
+	goals.cards = {}
+	local width = (WIDTH - LEFT - 20 - 14) / 2
+	for i, goal in ipairs({ "own", "account" }) do
+		local card = CreateFrame("Button", nil, goals)
+		card:SetSize(width, 250)
+		card:SetPoint("TOPLEFT", (i - 1) * (width + 14), 0)
+		T.Inset(goals, card, 0, 0, 0, 0)
+		card.fill = card:CreateTexture(nil, "BACKGROUND")
+		card.fill:SetAllPoints()
+		if not T.Art(card.fill, "Options_List_Active") then card.fill:SetColorTexture(1, 0.82, 0, 0.15) end
+		card.hover = card:CreateTexture(nil, "HIGHLIGHT")
+		card.hover:SetAllPoints()
+		if not T.Art(card.hover, "Options_List_Hover") then card.hover:SetColorTexture(1, 1, 1, 0.07) end
+		local function Line(font, y, color)
+			local text = T.Text(card, font, color)
+			text:SetPoint("TOPLEFT", 14, y)
+			text:SetPoint("TOPRIGHT", -14, y)
+			return text
+		end
+		card.title = Line("GameFontNormalLarge", -13)
+		card.bar = T.Bar(card, 16)
+		card.bar:SetPoint("TOPLEFT", 14, -39)
+		card.bar:SetPoint("TOPRIGHT", -14, -39)
+		card.zone = Line("GameFontHighlight", -68)
+		card.what = Line("GameFontHighlight", -100)
+		card.what:SetWordWrap(true)
+		card.what:SetSpacing(2)
+		card.note = T.Text(card, "GameFontHighlightSmall", C.dim)
+		card.note:SetPoint("TOPLEFT", card.what, "BOTTOMLEFT", 0, -10)
+		card.note:SetPoint("RIGHT", -14, 0)
+		card.note:SetWordWrap(true)
+		local function Choose()
+			PlaySound(SOUNDKIT.IG_CHARACTER_INFO_TAB)
+			W.asking = nil
+			if goal ~= E.Goal() then
+				E.SetGoal(goal)
+				if W.view == "zone" and W.place then E.Open(W.place) end
+			end
+			W.Refresh()
+		end
+		card:SetScript("OnClick", Choose)
+		card.pick = T.Button(card, "Work on this", Choose)
+		card.pick:SetPoint("BOTTOMLEFT", 14, 13)
+		card.check = T.Picture(card, 18, "common-icon-checkmark", "Interface\\RaidFrame\\ReadyCheck-Ready")
+		card.check:SetPoint("BOTTOMLEFT", 14, 15)
+		card.on = T.Text(card, "GameFontNormal", C.green)
+		card.on:SetPoint("LEFT", card.check, "RIGHT", 6, 0)
+		card.on:SetText("You are working on this")
+		goals.cards[goal] = card
+	end
+end
+local function PaintGoals(report)
+	for goal, card in pairs(goals.cards) do
+		local on = goal == E.Goal()
+		card.fill:SetShown(on)
+		card.pick:SetShown(not on)
+		card.check:SetShown(on)
+		card.on:SetShown(on)
+		card.title:SetText(GoalTitle(goal))
+		PaintGame(card.bar, goal)
+		local have, total = 0, 0
+		if report then have, total = E.Progress(report, goal) end
+		card.zone:SetText(report and report.place.name .. ": " .. have .. " of " .. total or "")
+		card.what:SetText((GOALS[goal][1]:format(E.Me())))
+		card.note:SetText((GOALS[goal][2]:format(E.Me())))
+	end
+end
+
+---------------------------------------------------------------------------
 -- Frame
 ---------------------------------------------------------------------------
+local board -- the list and the details, all but the choice of a goal use it
 local function Build()
 	frame = CreateFrame("Frame", "ATTCompassFrame", UIParent)
 	frame:Hide()
@@ -572,22 +779,24 @@ local function Build()
 	table.insert(UISpecialFrames, "ATTCompassFrame") -- Escape closes it
 
 	header = CreateFrame("Frame", nil, frame)
-	header:SetPoint("TOPLEFT")
-	header:SetPoint("TOPRIGHT")
+	header:SetPoint("TOPLEFT", 0, -STRIP)
+	header:SetPoint("TOPRIGHT", 0, -STRIP)
 	header:SetHeight(94)
 	header.title = T.Text(header, "GameFontNormalLarge")
 	header.title:SetPoint("TOPLEFT", LEFT + 4, -14)
-	header.title:SetPoint("TOPRIGHT", -340, -14)
+	header.title:SetPoint("TOPRIGHT", -322, -14)
 	header.sub = T.Text(header, "GameFontHighlightSmall", C.dim)
 	header.sub:SetPoint("TOPLEFT", LEFT + 4, -34)
-	header.sub:SetPoint("TOPRIGHT", -340, -34)
+	header.sub:SetPoint("TOPRIGHT", -322, -34)
 	local close = CreateFrame("Button", nil, frame, "UIPanelCloseButton")
-	close:SetPoint("TOPRIGHT", -4, -4)
+	close:SetPoint("CENTER", frame, "TOPRIGHT", -26, -STRIP / 2)
 	close:SetScript("OnClick", function() frame:Hide() end)
 
 	local box = CreateFrame("EditBox", nil, header, "SearchBoxTemplate")
 	box:SetSize(170, 20)
-	box:SetPoint("TOPRIGHT", -38, -14)
+	box:SetPoint("TOPRIGHT", -20, -14)
+	header.options = T.IconButton(frame, 16, nil, "Interface\\Buttons\\UI-OptionsButton", "Options", ns.OpenOptions)
+	header.options:SetPoint("RIGHT", close, "LEFT", -2, 0)
 	box:SetAutoFocus(false)
 	box:HookScript("OnTextChanged", function(self)
 		W.search = strtrim((self:GetText() or ""):lower())
@@ -621,11 +830,17 @@ local function Build()
 				if MenuResponse then return MenuResponse.Refresh end
 			end, kind)
 		end
+		if ns.HasOptions() then
+			menu:CreateButton("All options...", ns.OpenOptions)
+			return
+		end
+		-- (only when the game's options page could not be made)
 		menu:CreateTitle("Also")
-		for _, option in ipairs({ { "mapPins", "Steps on the world map" }, { "sayDone", "A message when something is done" } }) do
+		for _, option in ipairs({ { "model", "Who to look for, next to the arrow" }, { "mapPins", "Steps on the world map" }, { "sayDone", "A message when something is done" } }) do
 			menu:CreateCheckbox(option[2], function(key) return ns.db[key] end, function(key)
 				ns.db[key] = not ns.db[key]
 				ns.Map.Update()
+				ns.Fire("TARGET")
 				if MenuResponse then return MenuResponse.Refresh end
 			end, option[1])
 		end
@@ -641,24 +856,48 @@ local function Build()
 		x = x + tab:GetWidth() + 2
 		W.tabs[i] = tab
 	end
+	-- what the choice of a goal has no use for
+	header.parts = { box, filter, unpack(W.tabs) }
 	local rule = T.Rule(header)
+	table.insert(header.parts, rule)
 	rule:SetHeight(1)
 	rule:SetPoint("BOTTOMLEFT", LEFT, 0)
 	rule:SetPoint("BOTTOMRIGHT", -LEFT, 0)
 	header.bar = T.Bar(header, 16)
 	header.bar:SetWidth(DETAIL)
-	header.bar:SetPoint("BOTTOMRIGHT", -20, 9)
+	header.bar:SetPoint("BOTTOMRIGHT", -20, 12)
+	-- both goals, and a click further to choose
+	header.who = CreateFrame("Button", nil, header)
+	header.who:SetAllPoints(header.bar)
+	header.who:SetScript("OnEnter", function(self)
+		local report = Report()
+		if not report then return end
+		GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+		GameTooltip:SetText(report.place.name, 1, 0.82, 0)
+		for _, line in ipairs(T.Goals(report)) do GameTooltip:AddLine(line) end
+		GameTooltip:AddLine("Click to choose what to work on", 0.43, 0.46, 0.52)
+		GameTooltip:Show()
+	end)
+	header.who:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	header.who:SetScript("OnClick", function()
+		GameTooltip:Hide()
+		W.Choose()
+	end)
 
-	list = T.List(frame, ROW, BuildRow, PaintRow)
-	list:SetPoint("TOPLEFT", LEFT, -100)
+	board = CreateFrame("Frame", nil, frame)
+	board:SetAllPoints()
+	BuildStrip(frame)
+	BuildGoals(frame)
+	list = T.List(board, ROW, BuildRow, PaintRow)
+	list:SetPoint("TOPLEFT", LEFT, -100 - STRIP)
 	list:SetPoint("BOTTOMRIGHT", LEFT + LIST - WIDTH, 44)
-	W.empty = T.Text(frame, "GameFontDisable", nil, "CENTER")
+	W.empty = T.Text(board, "GameFontDisable", nil, "CENTER")
 	W.empty:SetPoint("LEFT", list, "LEFT", 30, 0)
 	W.empty:SetPoint("RIGHT", list, "RIGHT", -30, 0)
 	W.empty:SetWordWrap(true)
-	BuildDetail(frame)
-	T.Inset(frame, list, 0, 0, 20, 0)
-	T.Inset(frame, detail, 8, 0, 8, 4)
+	BuildDetail(board)
+	T.Inset(board, list, 0, 0, 20, 0)
+	T.Inset(board, detail, 8, 0, 8, 4)
 
 	-- under the list
 	local function Check(x, tip, onClick)
@@ -699,13 +938,18 @@ local function Build()
 		W.Refresh(true)
 	end)
 	W.undo.tip = "Brings back what you hid last."
-	W.back = T.Button(frame, "Back to where I am", function() W.Show("next") end)
+	W.back = T.Button(frame, "Back", function()
+		if W.asking then W.asking = nil W.Refresh()
+		elseif W.member then W.ShowMember(nil)
+		else W.Show("next") end
+	end)
 	T.Movable(frame, frame, "windowPoint")
 	frame:SetScript("OnShow", function()
 		E.CountAll()
 		W.Refresh()
 	end)
-	W.frame, W.list, W.detail, W.header = frame, list, detail, header
+	frame:HookScript("OnHide", function() W.asking = nil end)
+	W.frame, W.list, W.detail, W.header, W.goals, W.board, W.strip = frame, list, detail, header, goals, board, strip
 end
 
 ---------------------------------------------------------------------------
@@ -717,8 +961,12 @@ function W.Refresh(keepPlace)
 	if not (frame and frame:IsShown()) then return end
 	local report, entries, title, sub, empty = Report(), {}, "", "", nil
 	header.bar:Hide()
-	local broken = ns.failed.att or (W.view == "zones" and ns.failed.count or W.view ~= "zones" and W.view ~= "hidden" and not report and ns.failed[W.place and "open" or "here"])
-	if broken then
+	header.who:Hide()
+	local asking = W.asking and ns.ready and not ns.failed.att or false
+	local broken = ns.failed.att or (W.view == "zones" and ns.failed.count or W.member and ns.failed.team or W.view ~= "zones" and W.view ~= "hidden" and not report and ns.failed[W.place and "open" or "here"])
+	if asking then
+		title, sub = "What do you want to finish?", "Counts for every zone. The arrow, the route, the lists and the bars follow your choice."
+	elseif broken then
 		title, empty = "Something went wrong", BROKEN
 	elseif not ns.ready then
 		title, empty = "One moment", "ALL THE THINGS is still loading its data."
@@ -746,59 +994,76 @@ function W.Refresh(keepPlace)
 				elseif stop.away then away = away + 1 end
 			end
 			stops = stops - away - skipped
-			sub = stops == 0 and "Nothing to do here right now." or stops == 1 and "One step you can do now." or stops .. " steps you can do now, " .. (E.OnTour() and "in walking order." or "best first.")
+			local account = E.Goal() == "account"
+			sub = stops == 0 and (account and "Nothing new for your account here right now." or "Nothing to do here right now.") or stops == 1 and "One step you can do now." or stops .. " steps you can do now, " .. (E.OnTour() and "in walking order." or "best first.")
 			if away > 0 then sub = sub .. " " .. away .. " more elsewhere." end
 			if skipped > 0 then sub = sub .. " " .. skipped .. " skipped." end
-			local others = 0
-			for _, thing in ipairs(report.things) do if thing.status == "other" and ns.db.kinds[thing.kind] ~= false then others = others + 1 end end
-			if others > 0 then sub = sub .. " " .. others .. " need another character." end
 			if off > 0 then sub = sub .. " " .. off .. " more switched off under \"Show\"." end
+		elseif W.member then
+			entries = TeamEntries(report)
+			title, sub = "Not for your characters in " .. name, "Nobody did these yet, and none of your characters can."
+			for _, member in ipairs((E.teams[report.place.id] or { members = {} }).members) do
+				if member.id == W.member then title, sub = "Left for " .. member.name .. " in " .. name, "Log in on " .. member.name .. " to be guided through this." end
+			end
+			if #entries == 0 and not E.teams[report.place.id] then empty = "Looking at your characters..." end
 		else
 			title = W.place and name or "Everything in " .. name
 			entries = ZoneEntries(report)
 			AddFound(entries)
-			sub = W.place and E.here and "You opened this zone. You are in " .. E.here.place.name .. "." or (report.total - report.other - report.have) .. (report.other > 0 and " things left for this character, " .. report.other .. " for others." or " things left.") .. (report.gone > 0 and " Not counted: " .. report.gone .. " that you can no longer get." or "")
+			sub = W.place and E.here and "You opened this zone. You are in " .. E.here.place.name .. "." or (E.Goal() == "account" and report.fresh .. " things " .. E.Me() .. " can add to your account." .. (report.other > 0 and " Who can do the rest is at the bottom." or "") or (report.total - report.other - report.have) .. " things left for " .. E.Me() .. ".") .. (report.gone > 0 and " Not counted: " .. report.gone .. " that you can no longer get." or "")
 		end
 		if report.errors > 0 then sub = sub .. " " .. report.errors .. " could not be read." end
 		header.bar:Show()
+		header.who:Show()
 		local quests = 0
 		for _, kind in ipairs(E.KINDS) do if kind ~= "quest" and ns.db.kinds[kind] ~= false then quests = quests + 1 end end
-		header.bar:Set(report, E.AccountMode() and " on this character" or (quests == 0 and " quests done in " or " collected in ") .. name)
+		header.bar:Set(report, quests == 0 and " quests" or "")
+		header.bar.text:SetText(name .. ": " .. header.bar.text:GetText())
 	end
 	-- the search reaches further than this list
-	local progress = W.search ~= "" and W.view ~= "hidden" and E.NamesProgress()
-	if ns.ready and W.search ~= "" and W.view ~= "hidden" then
+	local wide = W.search ~= "" and W.view ~= "hidden" and not W.member and not asking
+	local progress = wide and E.NamesProgress()
+	if ns.ready and wide then
 		if #W.search < E.SEARCH_FROM then sub = "Type at least " .. E.SEARCH_FROM .. " letters to search every zone."
 		elseif progress then sub = ("Still learning names from the server, %d%% done. More may turn up."):format(progress * 100)
 		else sub = "Searching everything you are missing, in every zone and dungeon." end
 	end
 	if #entries == 0 and not empty then
-		empty = W.search ~= "" and (W.view == "hidden" and "Nothing matches your search." or "Nothing you are missing matches. You may have it already.") or "Nothing left here. Have a look at All zones."
+		empty = W.search ~= "" and (not wide and "Nothing matches your search." or "Nothing you are missing matches. You may have it already.") or "Nothing left here. Have a look at All zones."
 	end
+	board:SetShown(not asking)
+	goals:SetShown(asking)
+	strip:SetShown(not asking)
+	strip.title:SetText(GoalTitle(E.Goal()))
+	PaintGame(strip.bar)
+	for _, part in ipairs(header.parts) do part:SetShown(not asking) end
+	header:SetPoint("TOPLEFT", 0, asking and 0 or -STRIP)
+	header:SetPoint("TOPRIGHT", 0, asking and 0 or -STRIP)
 	header.title:SetText(title)
 	header.sub:SetText(sub)
 	W.empty:SetShown(empty ~= nil)
 	W.empty:SetText(empty or "")
 	for _, tab in ipairs(W.tabs) do
-		local on = tab.view == (W.place and "zones" or W.view)
+		local on = tab.view == (W.place and W.view == "zone" and "zones" or W.view)
 		tab:SetSelected(on)
 	end
 	local hiddenCount = E.HiddenCount()
-	W.tabs[4]:Label(hiddenCount > 0 and ("Hidden (%d)"):format(hiddenCount) or "Hidden")
-	W.restoreAll:SetShown(ns.ready and W.view == "hidden" and hiddenCount > 0 or false)
-	W.undo:SetShown(E.lastHidden ~= nil)
+	W.tabs[#W.tabs]:Label(hiddenCount > 0 and ("Hidden (%d)"):format(hiddenCount) or "Hidden")
+	W.restoreAll:SetShown(not asking and ns.ready and W.view == "hidden" and hiddenCount > 0 or false)
+	W.undo:SetShown(not asking and E.lastHidden ~= nil)
+	W.arrowButton:SetShown(not asking)
 	W.arrowButton:SetChecked(ns.db.arrow and true or false)
 	W.arrowButton.label:SetText(ns.ready and E.here and not E.target and ns.db.arrow and "Nothing to point at" or "Show the arrow")
-	W.progressButton:SetShown(W.view == "next")
+	W.progressButton:SetShown(not asking and W.view == "next")
 	W.progressButton:SetChecked(ns.db.progress and true or false)
 	-- one button: start with the zone on screen, or stop the one that is on
 	local zone = (W.view == "next" or W.view == "zone") and (W.view == "zone" and W.place or E.here and E.here.place) or nil
 	local tour = ns.char.tour
 	W.routeStops = tour and (W.view == "next" or not zone or zone.instance or zone.id == tour.id) and true or false
-	W.routeButton:SetShown(ns.ready and (W.routeStops or zone and not zone.instance) or false)
+	W.routeButton:SetShown(not asking and ns.ready and (W.routeStops or zone and not zone.instance) or false)
 	W.routeButton.label:SetText(W.routeStops and "Stop the route through " .. tour.name or "Guide me through this zone")
-	W.back:SetShown(W.place ~= nil)
-	local x = WIDTH - LEFT - LIST
+	W.back:SetShown(asking or W.place ~= nil or W.member ~= nil)
+	local x = asking and 20 or WIDTH - LEFT - LIST
 	for _, button in ipairs({ W.back, W.restoreAll, W.undo }) do
 		if button:IsShown() then
 			button:ClearAllPoints()
@@ -819,6 +1084,7 @@ function W.Refresh(keepPlace)
 
 	E.waiting = false
 	list:Set(entries, keepPlace)
+	if asking then PaintGoals(Report() or E.here) end
 	PaintDetail()
 	-- names still on their way from the server: look again in a moment
 	if E.waiting and nameTries < 25 then
@@ -833,18 +1099,38 @@ function W.Show(view)
 	if not frame then return end
 	W.view = view or W.view
 	if view then
-		W.place, W.selected, W.entry = nil, nil, nil
+		W.place, W.member, W.selected, W.entry, W.asking = nil, nil, nil, nil, nil
 		nameTries = 0
 		if W.box:GetText() ~= "" then W.box:SetText("") end
 	end
 	if frame:IsShown() then E.CountAll() W.Refresh() else frame:Show() end
 end
 function W.ShowPlace(place)
-	W.view, W.place, W.selected, W.entry = "zone", place, nil, nil
+	W.view, W.place, W.member, W.selected, W.entry, W.asking = "zone", place, nil, nil, nil, nil
 	nameTries = 0
 	if W.box:GetText() ~= "" then W.box:SetText("") end
 	if not E.reports[place.id] then E.Open(place) end
 	W.Refresh()
+end
+-- What one of your other characters still has to do in the zone on screen, nil: back to the zone itself
+function W.ShowMember(id)
+	if W.view ~= "zone" then W.place = nil end
+	W.view, W.member, W.selected, W.entry, W.asking = "zone", id, nil, nil, nil
+	nameTries = 0
+	if W.box:GetText() ~= "" then W.box:SetText("") end
+	W.Refresh()
+end
+-- Choose a goal, and then go on where you were
+function W.Choose()
+	W.asking = true
+	W.Refresh()
+end
+-- From the bar on screen. A second click closes it again.
+function W.ShowGoals()
+	if not frame then return end
+	if frame:IsShown() and W.asking then frame:Hide() return end
+	if not frame:IsShown() then W.Show("next") end
+	W.Choose()
 end
 function W.Toggle()
 	if not frame then return end
@@ -854,12 +1140,10 @@ end
 
 ns.On("LOADED", function()
 	Build()
-	T.Place(frame, "windowPoint", "CENTER", 0, 20)
-	frame:SetScale(ns.db.scale)
+	T.Scale(frame, "windowPoint", ns.db.scale, "CENTER", 0, 20)
 end)
 ns.On("SCALE", function()
-	frame:SetScale(ns.db.scale)
-	T.Place(frame, "windowPoint", "CENTER", 0, 20)
+	T.Scale(frame, "windowPoint", ns.db.scale, "CENTER", 0, 20)
 end)
 ns.On("UPDATED", function()
 	if not frame:IsShown() then return end
@@ -871,6 +1155,7 @@ end)
 ns.On("READY", function() W.Refresh() end)
 ns.On("TARGET", function() W.Refresh(true) end)
 ns.On("FOUND", function() W.Refresh(true) end)
+ns.On("TEAM", function() W.Refresh(true) end)
 ns.On("FAILED", function() W.Refresh(true) end)
 -- (never move the rows under the mouse)
 ns.On("MOVED", function()

@@ -77,6 +77,9 @@ local function UpdateSteps(map, canvas, zoom)
 	if not layer then
 		layer = CreateFrame("Frame", nil, canvas)
 		layer:SetAllPoints()
+		-- above the picture of the map, which would cover the lines, and below the steps
+		layer:SetFrameStrata("HIGH")
+		layer:SetFrameLevel(2800)
 	end
 	local width, height = canvas:GetWidth(), canvas:GetHeight()
 	local shown, drawn, last = 0, 0, nil
@@ -100,26 +103,32 @@ local function UpdateSteps(map, canvas, zoom)
 				step:SetPoint("CENTER", canvas, "TOPLEFT", x * width * zoom, -y * height * zoom)
 				step:Show()
 			end
-			if E.OnTour() and stop.order then
+			if ns.db.routeLine and E.OnTour() and stop.order then
 				if last then
 					drawn = drawn + 1
 					local line = lines[drawn]
 					if not line then
-						line = layer:CreateLine(nil, "ARTWORK")
-						line:SetColorTexture(1, 0.82, 0, 0.6)
+						-- (with a dark edge: gold alone is lost on a sandy map)
+						line = { layer:CreateLine(nil, "BACKGROUND"), layer:CreateLine(nil, "ARTWORK") }
+						line[1]:SetColorTexture(0, 0, 0, 0.7)
+						line[2]:SetColorTexture(1, 0.82, 0, 1)
 						lines[drawn] = line
 					end
-					line:SetThickness(2 / zoom)
-					line:SetStartPoint("TOPLEFT", canvas, last[1] * width, -last[2] * height)
-					line:SetEndPoint("TOPLEFT", canvas, x * width, -y * height)
-					line:Show()
+					for part, stroke in ipairs(line) do
+						stroke:SetThickness((part == 1 and 5 or 2.5) / zoom)
+						stroke:SetStartPoint("TOPLEFT", canvas, last[1] * width, -last[2] * height)
+						stroke:SetEndPoint("TOPLEFT", canvas, x * width, -y * height)
+						stroke:Show()
+					end
 				end
 				last = { x, y }
 			end
 		end
 	end
 	for index = shown + 1, #steps do steps[index]:Hide() end
-	for index = drawn + 1, #lines do lines[index]:Hide() end
+	for index = drawn + 1, #lines do
+		for _, stroke in ipairs(lines[index]) do stroke:Hide() end
+	end
 end
 
 function M.Update()
@@ -161,6 +170,7 @@ function M.Open(point, title, text)
 end
 ns.On("TARGET", function() M.Update() end)
 ns.On("MOVED", function() M.Update() end)
+ns.On("UPDATED", function() M.Update() end)
 
 ---------------------------------------------------------------------------
 -- Minimap button. MinimapButtonButton collects it too: either through LibDBIcon or by its name
@@ -220,7 +230,9 @@ local function OwnButton()
 	end)
 	button:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	Place()
+	return button
 end
+function M.ShowButton() end -- (replaced once there is one)
 
 -- At login every addon is loaded. Any earlier, LibDBIcon may not be there yet: ours loads as one of the first.
 ns.On("LOGIN", function()
@@ -231,5 +243,12 @@ ns.On("LOGIN", function()
 		type = "launcher", text = "ATT Compass", icon = ICON,
 		OnClick = Click, OnTooltipShow = Tooltip,
 	})
-	if object then icons:Register("ATTCompass", object, ns.db.minimap) else OwnButton() end
+	if object then
+		icons:Register("ATTCompass", object, ns.db.minimap)
+		function M.ShowButton(show) if show then icons:Show("ATTCompass") else icons:Hide("ATTCompass") end end
+	else
+		local button = OwnButton()
+		function M.ShowButton(show) button:SetShown(show) end
+		M.ShowButton(not ns.db.minimap.hide)
+	end
 end)

@@ -48,7 +48,9 @@ function ns.Fail(name, message)
 	end
 	ns.Fire("FAILED", name)
 end
-local BUDGET_MS = 5
+-- (a little more for what the arrow is waiting for)
+local BUDGET_MS, URGENT_MS = 5, 8
+local budget = BUDGET_MS
 local jobs, order, sliceStart = {}, {}, 0
 local clock = _G.debugprofilestop or function() return 0 end
 local worker = CreateFrame("Frame")
@@ -57,12 +59,12 @@ worker:SetScript("OnUpdate", function(self)
 	local name = order[1]
 	if not name then self:Hide() return end
 	local job = jobs[name]
-	sliceStart = clock()
+	sliceStart, budget = clock(), job.urgent and URGENT_MS or BUDGET_MS
 	local ok, result = coroutine.resume(job.thread)
 	if jobs[name] ~= job then return end -- replaced while it ran
 	if not ok or coroutine.status(job.thread) == "dead" then
 		jobs[name] = nil
-		table.remove(order, 1)
+		for index, other in ipairs(order) do if other == name then table.remove(order, index) break end end
 		if ok then
 			ns.failed[name] = nil
 			if job.done then job.done(result) end
@@ -71,10 +73,10 @@ worker:SetScript("OnUpdate", function(self)
 		end
 	end
 end)
--- Runs func in the background. Starting a job again under the same name restarts it.
-function ns.Job(name, func, done)
-	if not jobs[name] then table.insert(order, name) end
-	jobs[name] = { thread = coroutine.create(func), done = done }
+-- Runs func in the background. Starting a job again under the same name restarts it. An urgent one goes before the others.
+function ns.Job(name, func, done, urgent)
+	if not jobs[name] then table.insert(order, urgent and 1 or #order + 1, name) end
+	jobs[name] = { thread = coroutine.create(func), done = done, urgent = urgent }
 	worker:Show()
 end
 function ns.JobRunning(name) return jobs[name] ~= nil end
@@ -83,7 +85,7 @@ function ns.Breathe()
 	ticks = ticks + 1
 	if ticks < 15 then return end
 	ticks = 0
-	if clock() - sliceStart > BUDGET_MS and coroutine.running() then coroutine.yield() end
+	if clock() - sliceStart > budget and coroutine.running() then coroutine.yield() end
 end
 
 -- Calls func once, 'delay' seconds after the last request
@@ -103,7 +105,8 @@ end
 -- Start-up and events
 ---------------------------------------------------------------------------
 local DEFAULTS = {
-	arrow = true, scale = 1, minimap = {}, mapPins = true, sayDone = true, progress = true,
+	arrow = true, model = true, arrowText = true, task = true, hints = true, travel = true, arrowScale = 1,
+	progress = true, progressScale = 1, mapPins = true, routeLine = false, minimap = { hide = false }, sayDone = true, scale = 1,
 	kinds = { quest = true, explore = true, flight = true, look = true, recipe = true, special = true, reputation = true, achievement = true, title = true, other = true },
 }
 local function Defaults(target, source)
@@ -117,21 +120,33 @@ local function Defaults(target, source)
 	end
 end
 
--- Look again soon. Several requests in a row become one, but it never waits longer than MAX_WAIT:
--- the quest log can report changes without a pause.
-local MAX_WAIT = 3
-local firstAsked, due
+-- Look again soon. Several requests in a row become one. A later one never puts off a look that is already planned: it
+-- only makes sure there is another one after it.
+local due, later
 function ns.Changed(delay)
 	if not ns.ready then return end
-	local now = GetTime()
-	firstAsked = firstAsked or now
-	local at = math.min(now + (delay or 0.6), firstAsked + MAX_WAIT)
-	if due and due <= now + 0.1 then return end -- one is about to happen anyway
+	local at = GetTime() + (delay or 0.6)
+	if due and due <= at then later = math.max(later or 0, at) return end
 	due = at
-	ns.Debounce("changed", math.max(0, at - now), function()
-		firstAsked, due = nil, nil
+	ns.Debounce("changed", delay or 0.6, function()
+		local more = later and later - GetTime()
+		due, later = nil, nil
 		ns.Engine.Refresh()
+		if more and more > 0.05 then ns.Changed(more) end
 	end)
+end
+
+-- The game says "something in the quest log changed" all the time, not what. So compare it with the last time:
+-- a quest or an objective that is finished moves the arrow at once, "3/10" only changes the text below it.
+local lookPlanned, lastQuests, lastCounts
+local function LookAtQuests()
+	lookPlanned = false
+	if not ns.ready then return end
+	local quests, counts = ns.Engine.QuestLog()
+	if quests ~= lastQuests then ns.Changed(0.1)
+	elseif counts ~= lastCounts then ns.Arrow.Update() end
+	lastQuests, lastCounts = quests, counts
+	ns.Changed(3) -- in case something else was meant
 end
 
 local function HookATT()
@@ -153,7 +168,7 @@ local function HookATT()
 	for _, event in ipairs({ "OnThingCollected", "OnThingRemoved", "OnCurrentMapIDChanged", "OnPlayerLevelUp" }) do
 		att.AddEventHandler(event, function()
 			if event ~= "OnCurrentMapIDChanged" then ns.Engine.Forget() end
-			ns.Changed()
+			ns.Changed(event == "OnCurrentMapIDChanged" and 0.6 or 0.1)
 		end)
 	end
 	-- in case that message was missed
@@ -183,7 +198,10 @@ events:SetScript("OnEvent", function(_, event, arg)
 		if kinds and kinds.other == false and kinds.reputation == nil then
 			kinds.reputation, kinds.achievement, kinds.title = false, false, false
 		end
+		-- (one size for everything before)
+		ns.db.arrowScale, ns.db.progressScale = ns.db.arrowScale or ns.db.scale, ns.db.progressScale or ns.db.scale
 		Defaults(ns.db, DEFAULTS)
+		ns.db.again, ns.db.mapLine, ns.char.own, ns.char.onlyNew = nil, nil, nil, nil -- (choices of test versions)
 		ns.char.hidden = ns.char.hidden or {}
 		ns.db.sides = ns.db.sides or {} -- [NPC] = "Alliance" or "Horde", as seen in the game
 		local ok, hooked = pcall(HookATT)
@@ -193,11 +211,119 @@ events:SetScript("OnEvent", function(_, event, arg)
 	elseif event == "PLAYER_LOGIN" then
 		ns.Fire("LOGIN")
 	elseif event == "QUEST_LOG_UPDATE" then
-		ns.Changed(1.5) -- fires constantly
+		if not lookPlanned then
+			lookPlanned = true
+			C_Timer.After(0.05, LookAtQuests)
+		end
+	elseif event:find("^QUEST_") then
+		ns.Changed(0.1)
+		ns.Changed(1) -- (what a quest opens can come a moment later)
 	else
 		ns.Changed()
 	end
 end)
+
+---------------------------------------------------------------------------
+-- Options: a page of the game's own, under Options > AddOns. Every choice works at once.
+---------------------------------------------------------------------------
+function ns.ResetPlaces()
+	ns.db.windowPoint, ns.db.arrowPoint, ns.db.progressPoint = nil, nil, nil
+	ns.Fire("SCALE")
+end
+-- key (or "head", "size", "button"), name, what it does, and the choice it depends on
+local OPTIONS = {
+	{ "head", "Arrow" },
+	{ "arrow", "Show the arrow", "The arrow on your screen that leads you to the next step." },
+	{ "model", "Show who to look for", "A picture of the creature or person next to the arrow.", "arrow" },
+	{ "arrowText", "Say what to do there", "Below the arrow: which quest to pick up, what to buy, what drops it.", "arrow" },
+	{ "task", "Say what a quest will ask of you", "Also shows what comes after picking up the quest. Needs Questie.", "arrowText" },
+	{ "hints", "Show hints from ALL THE THINGS", "What ATT adds about how to find or do something, when it has a hint.", "arrowText" },
+	{ "travel", "Lead to flights, boats and zeppelins", "When a step is far away, the arrow first leads you to the quickest ride. Off: always straight to the step.", "arrow" },
+	{ "size", "Size of the arrow", "The arrow and the text below it.", "arrow", "arrowScale" },
+	{ "head", "Progress bar" },
+	{ "progress", "Show the progress bar", "A small bar on your screen with how far you are in this zone. Click the bar itself to choose what to work on." },
+	{ "size", "Size of the progress bar", "The bar and the text around it.", "progress", "progressScale" },
+	{ "head", "Maps" },
+	{ "mapPins", "Show steps on the world map", "Every step of \"What's next\". Click one to be guided there." },
+	{ "routeLine", "Draw the route on the world map", "A gold line from step to step. Only while you follow a route: start one with \"Guide me through this zone\" in the window.", "mapPins" },
+	{ "minimap", "Show the minimap button", "Without it, type /compass or use a key binding to open the window." },
+	{ "head", "Window and messages" },
+	{ "sayDone", "Say when something is done", "A short message above the arrow that fades by itself." },
+	{ "size", "Size of the window", "The Compass window itself.", nil, "scale" },
+	{ "button", "Moved something out of sight?", "Put everything back", "Puts the window, the arrow and the progress bar back where they started." },
+}
+local function Get(key)
+	if key == "minimap" then return not ns.db.minimap.hide end
+	return ns.db[key] and true or false
+end
+local shownAs, category = {}, nil -- what the page last knew: some choices also change elsewhere
+local NEEDS = {}
+for _, option in ipairs(OPTIONS) do NEEDS[option[1]] = option[1] ~= "size" and option[1] ~= "button" and option[4] or nil end
+-- On, and so is everything it depends on
+local Works
+function Works(key) return Get(key) and (not NEEDS[key] or Works(NEEDS[key])) end
+local function Set(key, value)
+	shownAs[key] = value
+	if key == "minimap" then
+		ns.db.minimap.hide = not value
+		ns.Map.ShowButton(value)
+	else
+		ns.db[key] = value
+	end
+	ns.Map.Update()
+	ns.Fire("TARGET")
+end
+local function BuildOptions()
+	local page, layout = Settings.RegisterVerticalLayoutCategory("ATT Compass")
+	local made = {}
+	for _, option in ipairs(OPTIONS) do
+		local key, name, tip, needs, size = unpack(option, 1, 5)
+		if key == "head" then layout:AddInitializer(CreateSettingsListSectionHeaderInitializer(name))
+		elseif key == "button" then layout:AddInitializer(CreateSettingsButtonInitializer(name, tip, ns.ResetPlaces, needs, true))
+		else
+			local row
+			if key == "size" then
+				local setting = Settings.RegisterProxySetting(page, "ATTCompass_" .. size, Settings.VarType.Number, name, 100,
+					function() return math.floor((ns.db[size] or 1) * 100 + 0.5) end,
+					function(value)
+						ns.db[size] = value / 100
+						ns.Fire("SCALE")
+					end)
+				local steps = Settings.CreateSliderOptions(60, 160, 5)
+				steps:SetLabelFormatter(MinimalSliderWithSteppersMixin.Label.Right, function(value) return math.floor(value + 0.5) .. "%" end)
+				row = Settings.CreateSlider(page, setting, steps, tip)
+			else
+				shownAs[key] = Get(key)
+				local setting = Settings.RegisterProxySetting(page, "ATTCompass_" .. key, Settings.VarType.Boolean, name, DEFAULTS[key] ~= false,
+					function() return Get(key) end, function(value) Set(key, value) end)
+				row = Settings.CreateCheckbox(page, setting, tip)
+				made[key] = row
+			end
+			if needs and made[needs] then row:SetParentInitializer(made[needs], function() return Works(needs) end) end
+		end
+	end
+	Settings.RegisterAddOnCategory(page)
+	category = page
+end
+ns.On("LOADED", function()
+	local ok, message = pcall(BuildOptions)
+	if not ok then ns.lastError = "options: " .. tostring(message) end
+end)
+-- The arrow and the bar can also be hidden with their own cross: the page has to show that too
+ns.On("TARGET", function()
+	for _, key in ipairs({ "arrow", "progress" }) do
+		if category and shownAs[key] ~= Get(key) then
+			shownAs[key] = Get(key)
+			pcall(Settings.NotifyUpdate, "ATTCompass_" .. key)
+		end
+	end
+end)
+function ns.HasOptions() return category ~= nil end
+function ns.OpenOptions()
+	if InCombatLockdown() then ns.Print("The options can't be opened in combat.") return end
+	local ok = category and pcall(Settings.OpenToCategory, category:GetID())
+	if not ok then ns.Print("The options page couldn't be opened. The most used choices are in the window.") end
+end
 
 ---------------------------------------------------------------------------
 -- Commands
@@ -217,8 +343,11 @@ SlashCmdList.ATTCOMPASS = function(message)
 		ns.Fire("TARGET")
 		ns.Print(ns.db.progress and "Progress bar shown." or "Progress bar hidden.")
 	elseif command == "scale" and tonumber(value) then
-		ns.db.scale = math.max(0.6, math.min(1.6, tonumber(value)))
+		local scale = math.max(0.6, math.min(1.6, tonumber(value)))
+		ns.db.scale, ns.db.arrowScale, ns.db.progressScale = scale, scale, scale
 		ns.Fire("SCALE")
+	elseif command == "options" or command == "config" then
+		ns.OpenOptions()
 	elseif command == "stop" then
 		ns.Engine.StopGuiding()
 		ns.Print("Stopped. Pick \"Guide me there\" on anything, or type /compass arrow, to bring the arrow back.")
@@ -233,8 +362,7 @@ SlashCmdList.ATTCOMPASS = function(message)
 	elseif command == "reset" then
 		ns.Engine.Unhide()
 		ns.session.skipped = {}
-		ns.db.windowPoint, ns.db.arrowPoint, ns.db.progressPoint = nil, nil, nil
-		ns.Fire("SCALE")
+		ns.ResetPlaces()
 		ns.Changed(0)
 		ns.Print("Window positions and everything you hid are back.")
 	elseif command == "debug" then
@@ -247,7 +375,7 @@ SlashCmdList.ATTCOMPASS = function(message)
 			stop and stop.point and table.concat(stop.point, " ") or "none", stop and stop.distance and ns.Theme.Yards(stop.distance) or "none",
 			me and "known" or "unknown", ns.Num(GetPlayerFacing and GetPlayerFacing()) and "known" or "unknown"))
 	elseif command == "help" then
-		ns.Print("/compass - open the window; /compass route - start or stop the route through this zone; /compass stop - stop guiding; /compass unhide - bring back everything you hid; /compass arrow - show or hide the arrow; /compass progress - show or hide the progress bar; /compass scale 1.1 - resize; /compass reset - undo hidden steps and moved windows; /compass debug - show errors")
+		ns.Print("/compass - open the window; /compass options - all options; /compass route - start or stop the route through this zone; /compass stop - stop guiding; /compass unhide - bring back everything you hid; /compass arrow - show or hide the arrow; /compass progress - show or hide the progress bar; /compass scale 1.1 - resize; /compass reset - undo hidden steps and moved windows; /compass debug - show errors")
 	else
 		ATTCompass_Toggle()
 	end
