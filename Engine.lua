@@ -1017,11 +1017,13 @@ PlaceQuest = function(thing, quest, depth, open)
 		if Failed(id) then
 			thing.points = CoordPoints(quest.coords)
 			for _, npc in IDs(quest.qg, quest.qgs) do
-				if not thing.points then UsePlace(thing, "n", npc) end
+				UsePlace(thing, "n", npc)
+				thing.whoKind, thing.whoID, thing.who = "n", npc, E.NPCName(npc)
 				break
 			end
-			thing.around, thing.failed = thing.points and true or nil, true
-			thing.note = "You failed this quest. Abandon it in your quest log, then take it again here."
+			if not thing.points then UseProviders(thing, quest) end
+			thing.whoKey, thing.failed = "q" .. id, true
+			thing.note = "You failed this quest. Abandon it in your quest log, then take it again" .. (thing.who and " from " .. thing.who or "") .. "."
 			return
 		end
 		local place = ObjectivePlace(quest, finished)
@@ -1053,7 +1055,7 @@ PlaceQuest = function(thing, quest, depth, open)
 			end
 			if not from.points then UseProviders(from, quest) end
 			thing.points, thing.around = from.points, from.points and true or nil
-			if thing.around then thing.note = "Nobody has recorded the exact spot. This is where the quest comes from." end
+			if thing.around then thing.note = "Nobody has recorded where this is. The arrow leads to where you took the quest." end
 		end
 		return
 	end
@@ -1805,7 +1807,7 @@ function E.Stops(report, from)
 	local sides = {}
 	for _, stop in ipairs(stops) do
 		local lead = stop.lead
-		local quest = lead.status == "active" and (lead.viaQuest or lead.o.key == "questID" and lead.o)
+		local quest = lead.status == "active" and not lead.failed and (lead.viaQuest or lead.o.key == "questID" and lead.o)
 		if quest then
 			local points = OnTheSide(report.place, quest, true)
 			stop.fields = Fields(report.place, quest)
@@ -2895,7 +2897,8 @@ end
 local HERE_LINES = 2
 function E.HereLines(stop, all)
 	local lead, lines, late = stop.lead, {}, {}
-	if lead.status == "active" then
+	if lead.failed then lines[1] = { text = lead.note }
+	elseif lead.status == "active" then
 		local quest, me = lead.viaQuest or lead.o, E.PlayerWorld()
 		local ok, objectives = pcall(C_QuestLog.GetQuestObjectives, quest.questID)
 		objectives = ok and type(objectives) == "table" and objectives or {}
@@ -3067,6 +3070,7 @@ function E.Instruction(stop)
 	local who = stop.who or lead.who
 	if lead.kind == "explore" then return "Explore " .. (E.Name(lead.o)) end
 	if lead.status == "turnin" then return "Turn in to " .. (who or "the quest giver") end
+	if lead.failed then return "Take " .. (E.Name(lead.viaQuest or lead.o)) .. " again" end
 	if lead.status == "active" then return "Finish " .. (E.Name(lead.viaQuest or lead.o)) end
 	if lead.instance then return "Defeat " .. (who or "enemies") end
 	if lead.startItem then
@@ -3091,6 +3095,7 @@ function E.Task(stop)
 	local quest = lead.kind == "quest" or lead.viaQuest
 	if lead.kind == "explore" then return "explore", (E.Name(lead.o)) end
 	if lead.status == "turnin" then return "turnin", who or "the quest giver" end
+	if lead.failed then return "failed", (E.Name(lead.viaQuest or lead.o)) end
 	if lead.status == "active" then return "active", (E.Name(lead.viaQuest or lead.o)) end
 	if lead.instance then return "kill", who or "enemies" end
 	if lead.startItem then
@@ -3160,6 +3165,7 @@ function E.Goods(stop)
 	end
 	-- a quest in progress: what is still missing for it
 	local lead = stop.lead
+	if lead.failed then return goods end
 	if lead.status == "active" then
 		local quest = lead.viaQuest or lead.o
 		local ok, objectives = pcall(C_QuestLog.GetQuestObjectives, quest.questID)
@@ -3205,6 +3211,8 @@ function E.Lines(stop, brief)
 	local left = E.Clock(stop)
 	if left then Say(left, "Time left: ") end
 	if lead.helps then Say((E.Name(lead.helps)), "Needed for: ") end
+	-- (the window shows this by itself)
+	if not brief and (lead.failed or lead.around) and lead.note then Say(lead.note) end
 	local label
 	if lead.status == "active" then label = nil
 	elseif lead.status == "turnin" then label = mixed and "Hand in and pick up" or "Hand in"
@@ -3228,7 +3236,7 @@ function E.Lines(stop, brief)
 	if lead.status == "active" and lead.who and not title:find(lead.who:lower(), 1, true) then
 		local said = false
 		for _, good in ipairs(names) do said = said or good.name:lower():find(lead.who:lower(), 1, true) end
-		if brief or not said then Say("Look for " .. lead.who .. more .. ".") end
+		if not lead.failed and (brief or not said) then Say("Look for " .. lead.who .. more .. ".") end
 	end
 	if lead.rare and lead.verb == "Defeat" then Say("Rare, so it may not be there right now.") end
 	if lead.instance and not (stop.place and stop.place.instance) then Say("Inside " .. (E.Name(lead.instance)) .. ".") end

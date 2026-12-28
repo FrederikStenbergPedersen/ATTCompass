@@ -155,16 +155,16 @@ function A.Tick()
 	if not distance then
 		Show("Pin")
 		if place then hud.sub:SetText(me and ("In " .. place .. ", another continent") or place)
-		elseif stop.lead.status == "active" or stop.lead.status == "turnin" then hud.sub:SetText("No position known, see your quest log")
+		elseif stop.lead.status == "active" or stop.lead.status == "turnin" then hud.sub:SetText("Exact spot unknown")
 		else hud.sub:SetText("Position unknown") end
 		return
 	end
 	-- (nobody recorded where: the place the quest came from)
 	if stop.lead.around then
-		if not ride then words = "from where you took it" end
+		if not ride then words = "to where you took the quest" end
 		if not ride and distance <= AROUND then
 			Show("Here")
-			hud.sub:SetText("Around here, see your quest log")
+			hud.sub:SetText("Exact spot unknown")
 			return
 		end
 	end
@@ -334,6 +334,7 @@ end
 local GOSSIP = "Interface\\GossipFrame\\"
 local TASK = {
 	quest = { "New quest", C.accent, "QuestNormal", GOSSIP .. "AvailableQuestIcon" },
+	failed = { "Failed", C.red, "QuestTurnin", GOSSIP .. "ActiveQuestIcon", true },
 	active = { "In progress", C.dim, "QuestTurnin", GOSSIP .. "ActiveQuestIcon", true },
 	turnin = { "Turn in", C.green, "QuestTurnin", GOSSIP .. "ActiveQuestIcon" },
 	rare = { "Kill rare", C.orange, "VignetteKill", GOSSIP .. "BattleMasterGossipIcon" },

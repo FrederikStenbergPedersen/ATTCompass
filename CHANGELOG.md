@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.3
+
+- A quest you failed, for example because the time ran out, now says "Failed" in your steps, with what to do: abandon it, and who to take it from again. Before, it looked like any other quest in progress.
+- "Around here, see your quest log" is gone. When nobody has recorded where something is, the arrow says "Exact spot unknown", and your step explains where it leads you instead.
+
 ## 0.13.2
 
 - A quest with a timer now goes before everything else, also when its next step is in another zone, until it is done or you skip it. Your step shows how much time is left.
