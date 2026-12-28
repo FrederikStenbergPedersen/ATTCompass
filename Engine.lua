@@ -303,10 +303,57 @@ local function Has(list, value)
 	for _, entry in ipairs(list) do if entry == value then return true end end
 	return false
 end
+-- Which side an NPC deals with. ATT doesn't always say. What the game showed us comes first, then what
+-- players reported, then Questie.
+local REPORTED = { [270570] = "Alliance" } -- Justine Kai, Riverglades
+local sideCache = {}
+local function MySide() return ns.att.FactionID == 2 and "Alliance" or "Horde" end
+local function SideOf(npc)
+	local side = ns.db.sides[npc] or REPORTED[npc]
+	if side then return side end
+	if sideCache[npc] == nil then
+		local db = QuestieModule("QuestieDB")
+		if not db then return nil end -- (not loaded yet: ask again later)
+		local ok, friendly = pcall(db.QueryNPCSingle, npc, "friendlyToFaction")
+		sideCache[npc] = ok and (friendly == "A" and "Alliance" or friendly == "H" and "Horde") or false
+	end
+	return sideCache[npc] or nil
+end
+local function OtherSide(npc)
+	local side = type(npc) == "number" and SideOf(npc)
+	return side and side ~= MySide() and side or nil
+end
+-- The other side's NPC, when that is the only one to get this from. Enemies are fine: those you can defeat.
+local function WrongSide(o)
+	local function All(one, many)
+		local first
+		for _, npc in IDs(one, many) do
+			if not OtherSide(npc) then return nil end
+			first = first or npc
+		end
+		return first
+	end
+	if o.key == "questID" then return All(o.qg, o.qgs) end
+	if o.key == "explorationID" then return nil end
+	if o.cr or o.crs then return (o.cost or o.key == "flightpathID") and All(o.cr, o.crs) or nil end
+	local sold, npc = o.cost or Kind(o) == "recipe" or o.key == "flightpathID", nil
+	local parent, depth = o.sourceParent or o.parent, 0
+	while parent and depth < 25 do
+		depth = depth + 1
+		if parent.key == "questID" then return All(parent.qg, parent.qgs) end
+		if parent.key == "npcID" and not npc then npc = parent.npcID
+		elseif parent.key == "headerID" and parent.headerID == (ns.att.HeaderConstants or {}).VENDORS then sold = true
+		elseif parent.key == "instanceID" or parent.key == "mapID" then break end
+		parent = parent.sourceParent or parent.parent
+	end
+	return sold and npc and OtherSide(npc) and npc or nil
+end
 -- What this character lacks for it, or nil. The Thing itself or anything it is listed under can ask for something.
 local function Lacking(o)
-	if not AccountMode() then return nil end
-	local lacks
+	local npc, lacks = WrongSide(o), nil
+	if npc then lacks = { faction = OtherSide(npc) == "Alliance" and 2 or 1, npc = npc } end
+	-- (without Account Mode ATT leaves out the rest by itself)
+	if not AccountMode() then return lacks end
 	local filters = ns.att.Modules.Filter and ns.att.Modules.Filter.Filters or {}
 	local group, depth = o, 0
 	while group and depth < 25 do
@@ -355,7 +402,8 @@ local function OtherReason(lacks, questID)
 		parts[#parts + 1] = #names > 0 and #names <= 4 and "Only for " .. table.concat(names, " or ") .. "." or otherwise
 	end
 	if lacks.classes then Only(Names(lacks.classes, info.GetClassInfo, "className"), "Only for another class.") end
-	if lacks.faction then parts[#parts + 1] = "Only for the " .. (lacks.faction == 2 and "Alliance" or "Horde") .. "."
+	if lacks.npc then parts[#parts + 1] = E.NPCName(lacks.npc) .. " only deals with the " .. (lacks.faction == 2 and "Alliance" or "Horde") .. "."
+	elseif lacks.faction then parts[#parts + 1] = "Only for the " .. (lacks.faction == 2 and "Alliance" or "Horde") .. "."
 	elseif lacks.races then Only(Names(lacks.races, info.GetRaceInfo, "raceName"), "Only for another race.") end
 	if lacks.skill then
 		local skill = ns.att.SearchForObject("professionID", lacks.skill, "key")
@@ -376,6 +424,32 @@ local function OtherReason(lacks, questID)
 	parts[#parts + 1] = #able > 0 and "Could be done by " .. table.concat(able, ", ", 1, math.min(#able, 4)) .. "." or "None of your characters can yet."
 	return table.concat(parts, " ")
 end
+
+-- Learns which side an NPC is on by seeing it: by mouse, as target, or from its name plate
+local function Look(unit)
+	local guid, side = ns.Text(UnitGUID(unit)), ns.Text((UnitFactionGroup(unit)))
+	if not guid or (side ~= "Alliance" and side ~= "Horde") then return end
+	local kind, _, _, _, _, id = strsplit("-", guid)
+	id = tonumber(id)
+	-- only what changes something: most NPCs are on our side, and we already thought so
+	if kind ~= "Creature" or not id or (SideOf(id) or MySide()) == side then return end
+	if #(ns.att.SearchForField("npcID", id) or {}) == 0 and #(ns.att.SearchForField("creatureID", id) or {}) == 0 then return end
+	ns.db.sides[id] = side
+	E.Forget()
+	local target = E.target
+	if target and target.lead.whoID == id and WrongSide(target.lead.viaQuest or target.lead.o) then
+		E.target, E.pinned = nil, false
+		ns.Print(E.NPCName(id) .. " only deals with the " .. side .. ", so that step is now under \"Needs another character\".")
+	end
+	ns.Changed(0)
+end
+ns.On("READY", function()
+	local eyes = CreateFrame("Frame")
+	for _, event in ipairs({ "UPDATE_MOUSEOVER_UNIT", "PLAYER_TARGET_CHANGED", "NAME_PLATE_UNIT_ADDED" }) do pcall(eyes.RegisterEvent, eyes, event) end
+	eyes:SetScript("OnEvent", function(_, event, unit)
+		pcall(Look, event == "NAME_PLATE_UNIT_ADDED" and unit or event == "PLAYER_TARGET_CHANGED" and "target" or "mouseover")
+	end)
+end)
 
 -- status, reason for a quest
 function E.QuestStatus(quest)
@@ -583,7 +657,7 @@ function E.Describe(o)
 		end
 	end
 	-- something for another character? (not what is already in this one's quest log)
-	if thing.status ~= "active" and thing.status ~= "turnin" then
+	if thing.status ~= "active" and thing.status ~= "turnin" and (thing.status ~= "locked" or AccountMode()) then
 		local lacks = Lacking(o)
 		if not lacks and thing.status == "locked" and AccountMode() then lacks = { missed = true } end
 		if lacks then
@@ -710,7 +784,6 @@ end
 local function Gone(o) return not AccountMode() and Missed(o) end
 -- Only another character can get it: the same answer as "other" from E.Describe
 local function ForOther(o)
-	if not AccountMode() then return false end
 	-- what is in this one's quest log can be done here
 	local parent, depth = o, 0
 	while parent and depth < 25 do
@@ -722,7 +795,7 @@ local function ForOther(o)
 		if o.key == "questID" or parent.key == "instanceID" or parent.key == "mapID" then break end
 		parent = parent.sourceParent or parent.parent
 	end
-	return Lacking(o) ~= nil or Missed(o)
+	return Lacking(o) ~= nil or AccountMode() and Missed(o)
 end
 local function Wanted(kind) return ns.db.kinds[kind] ~= false end
 -- Everything about one place: totals, the Things left, and the stops to make

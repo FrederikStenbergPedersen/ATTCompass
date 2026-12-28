@@ -180,6 +180,7 @@ events:SetScript("OnEvent", function(_, event, arg)
 		ns.db, ns.char = ATTCompassDB, ATTCompassCharDB
 		Defaults(ns.db, DEFAULTS)
 		ns.char.hidden = ns.char.hidden or {}
+		ns.db.sides = ns.db.sides or {} -- [NPC] = "Alliance" or "Horde", as seen in the game
 		local ok, hooked = pcall(HookATT)
 		if not ok then ns.Fail("att", tostring(hooked))
 		elseif not hooked then ns.Fail("att", "ALL THE THINGS isn't there, or no longer offers what this addon needs.") end
