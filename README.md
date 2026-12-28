@@ -4,21 +4,29 @@ A simple "what do I do next?" window and arrow for **WoW Forever**, on top of [A
 
 ALL THE THINGS (ATT) knows everything there is to collect. ATT Compass turns that into the next step: who to talk to, where they are, and what you get there.
 
-**ATT is required.** Compass reads its data live, so new items and quests show up when ATT is updated. Questie is optional: when it is installed, Compass also uses its positions, and it knows where NPCs that walk around go, so the arrow can lead you along their way. [Shortest Path Forever](https://www.curseforge.com/wow/addons/shortest-path-forever) is optional too: with it, the arrow follows the way on foot around mountains, water and walls.
+**ATT is required.** Compass reads its data live, so new items and quests show up when ATT is updated.
 
 This is an independent addon. It is not made by the ATT team.
 
 ## What it does
 
-- **What's next:** the steps you can do now in your zone, best first.
-- **Guide me through this zone:** the arrow leads you from step to step through the whole zone, one area at a time: everything there, handed in, then on to the next. A quest with enemies all over the zone waits until you are done near them.
-- **An arrow that keeps it simple:** which way, how far, and a picture of who to look for.
-- **Your steps on screen:** how far the zone is, every step of the route to scroll through, with a color and sign for what to do (turn in, buy, kill a rare) and the icons of what you get, and above it in boxes what you can do right now: which quest to pick up, which recipe to buy, and what else is close by, with what is still missing and who has it.
-- **Next to the arrow:** the item a quest needs, one click to use it.
-- **Travel help:** flight paths you know, boats and zeppelins.
-- **Goals:** choose what you want to finish, everything on this character or everything on your account. The arrow, the route, the lists and the bars follow it. For your account it also shows which of your characters can do what is left.
-- **Search** through everything you are missing, in every zone and dungeon.
-- Skip or hide any step, and bring it back later.
+- **An arrow that leads you there:** which way, how far, and a picture of who to look for. With Shortest Path Forever it follows the way on foot, around mountains, water and walls. Next to it is the item a quest needs, one click to use it.
+- **Your steps on screen:** how far the zone is, and every step in order to scroll through. Each has its own color and sign for what to do (turn in, kill a rare, buy, explore) and the icons of what you get.
+- **What you can do right now:** in boxes above the steps: your step in full, and what else there is to do around it, with what is still missing and who has it. They stay put while you run around there.
+- **Guide me through this zone:** one area at a time: everything there, handed in, then on to the next. A quest with enemies all over the zone waits until you are done near them.
+- **Travel help:** when a step is far away, the arrow first leads you to the quickest flight, boat or zeppelin.
+- **Your goal:** finish everything on this character, or everything on your account. The arrow, the route, the lists and the bars follow it. For your account it also shows which of your characters can do what is left.
+- **The whole game:** lists of everything here, in all zones and dungeons, with what is done and what is still missing, and a search through all of it.
+- **Your way:** skip or hide any step and bring it back later, see your steps on the world map, and choose in the options what is on your screen.
+
+## Even better with
+
+Compass works on its own. These free addons are optional:
+
+- **[Questie](https://www.curseforge.com/wow/addons/questie):** exact spots for more quests, what a quest will ask of you, and the arrow follows NPCs that walk around.
+- **[Shortest Path Forever](https://www.curseforge.com/wow/addons/shortest-path-forever):** the arrow leads you around mountains, water and walls instead of straight through them.
+
+A welcome window shows you once what they add and whether you have them. You find it again with `/compass addons`.
 
 ## Commands
 
