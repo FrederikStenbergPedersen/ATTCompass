@@ -5,4 +5,6 @@
 	<Binding name="ATTCOMPASS_SKIP" category="ATT Compass">
 		ATTCompass_SkipStep()
 	</Binding>
+	<Binding name="CLICK ATTCompassRareKey:LeftButton" category="ATT Compass">
+	</Binding>
 </Bindings>

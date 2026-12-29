@@ -6,6 +6,7 @@ ns.db, ns.char = {}, {}
 ns.session = { skipped = {} } -- "not right now", forgotten on reload
 BINDING_NAME_ATTCOMPASS_TOGGLE = "Open or close the window"
 BINDING_NAME_ATTCOMPASS_SKIP = "Skip to the next step"
+_G["BINDING_NAME_CLICK ATTCompassRareKey:LeftButton"] = "Target the rare that is near and mark it"
 
 function ns.Print(text) print("|cffffc83dATT Compass|r " .. text) end
 
@@ -106,7 +107,7 @@ end
 ---------------------------------------------------------------------------
 local DEFAULTS = {
 	arrow = true, model = true, arrowText = true, task = true, hints = true, travel = true, hearth = true, path = true, questItem = true, nearby = true, arrowScale = 1, listScale = 1, listRows = 6, listFolded = false,
-	progress = true, mapPins = true, routeLine = false, minimap = { hide = false }, sayDone = true, scale = 1,
+	progress = true, bagLooks = true, mapPins = true, routeLine = false, minimap = { hide = false }, sayDone = true, scale = 1,
 	kinds = { quest = true, explore = true, flight = true, look = true, recipe = true, special = true, reputation = true, achievement = true, title = true, other = true },
 }
 local function Defaults(target, source)
@@ -254,6 +255,7 @@ local OPTIONS = {
 	{ "arrowText", "Show the details", "Which quest to pick up, what to buy, what is still missing. In the boxes, or below the arrow when the steps are hidden." },
 	{ "task", "Say what a quest will ask of you", "For a quest you are about to take: also shows what it is about. Needs Questie.", "arrowText" },
 	{ "hints", "Show hints from ALL THE THINGS", "For your step: what ATT adds about how to find or do something, when it has a hint.", "arrowText" },
+	{ "bagLooks", "Remind me of looks in my bags", "Something dropped, but you don't have its look yet: a line below the steps says so, and at a vendor there is a button to sell it for its look. Off: what you carry still doesn't come back as a step." },
 	{ "head", "Maps" },
 	{ "mapPins", "Show steps on the world map", "Every step of \"What's next\". Click one to be guided there." },
 	{ "routeLine", "Draw the route on the world map", "A gold line from step to step. Only while you follow a route: start one with \"Guide me through this zone\" in the window.", "mapPins" },

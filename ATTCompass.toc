@@ -1,7 +1,7 @@
 ## Interface: 16001, 16002
 ## Title: ATT Compass
 ## Notes: Companion for ALL THE THINGS: a simple "what do I do next?" window, zone routes and an arrow.
-## Version: 0.15.1
+## Version: 0.16.0
 ## Category: Collections
 ## X-License: MIT
 ## X-Curse-Project-ID: 1912626
@@ -14,6 +14,8 @@
 
 Core.lua
 Engine.lua
+Rares.lua
+Bags.lua
 Path.lua
 Theme.lua
 Window.lua

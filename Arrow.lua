@@ -44,13 +44,14 @@ local function Facing(me)
 	return facing or heading
 end
 -- The ride to take when the step is far away. Looked up now and then: it rarely changes
-local rides, nextPlan
+local rides, nextPlan, ridesTo
 local function Ride(me)
 	if UnitOnTaxi and UnitOnTaxi("player") then return nil end
 	if GetTime() >= (nextPlan or 0) then
 		nextPlan = GetTime() + 3
-		local ok, way = pcall(E.Journey, me, point)
+		local ok, way = pcall(E.Journey, me, point, rides ~= nil and ridesTo == E.target.key)
 		rides = ok and way or nil
+		ridesTo = E.target.key
 		if not ok then ns.lastError = tostring(way) end
 	end
 	return rides and rides[1]
@@ -148,6 +149,12 @@ function A.Tick()
 	-- your Hearthstone lies next to the arrow while it is the way to go
 	local hearth = ride and ride.kind == "hearth" or false
 	A.ride = ride
+	-- the box of your step says it too
+	local said = ride and E.RideText(ride) or nil
+	if said ~= A.rideText then
+		A.rideText = said
+		if A.PaintBoxes then A.PaintBoxes() end
+	end
 	if hearth ~= A.hearth then
 		A.hearth = hearth
 		A.PlaceItem()
@@ -383,6 +390,19 @@ local function RewardIcons(stop, size)
 end
 local function PaintStep(row, entry)
 	local stop = entry.stop
+	row.icon:SetAlpha(stop and 1 or 0.5)
+	if not stop then
+		local task = TASK.turnin
+		row.fill:Hide()
+		row.icon:SetTexCoord(0, 1, 0, 1)
+		row.icon:SetDesaturated(true)
+		T.Art(row.icon, task[3], task[4])
+		row.title:SetText(task[1] .. "  " .. (entry.coming.who or "the quest giver"))
+		T.Paint(row.title, C.dim)
+		row.right:SetText("")
+		row.reward:SetText("")
+		return
+	end
 	local now = E.IsTarget(stop)
 	row.fill:SetShown(now)
 	PaintTask(row.icon, row.title, stop)
@@ -410,7 +430,13 @@ local function PaintSteps()
 	local steps, at = E.Upcoming()
 	local data, tour = {}, E.Tour()
 	-- (without a route there is no order: then how far it is)
-	for i, stop in ipairs(steps) do data[i] = { stop = stop, number = tour and i or nil } end
+	local first = 1
+	for i, stop in ipairs(steps) do
+		data[#data + 1] = { stop = stop, number = tour and i or nil }
+		if i == at then first = #data end
+		-- (handing in a quest you are still busy with: it is on the way, but can't be done yet)
+		for _, coming in ipairs(tour and E.ComingAfter(stop, steps[i + 1]) or {}) do data[#data + 1] = { coming = coming } end
+	end
 	list.name:SetText(tour and tour.name or E.here.place.name)
 	list.left:SetText(tour and not E.tourStops and "" or #steps == 0 and "Nothing to do now" or #steps == 1 and "1 step" or #steps .. " steps")
 	local top = BAR + PaintProgress()
@@ -420,9 +446,17 @@ local function PaintSteps()
 	list.fold.icon:SetTexture(ns.db.listFolded and "Interface\\Buttons\\UI-PlusButton-Up" or "Interface\\Buttons\\UI-MinusButton-Up")
 	-- what you left out here, so it isn't forgotten
 	local out = ns.db.listFolded and #data > 0 and {} or E.LeftOutOf(Report())
-	list.out:SetShown(#out > 0)
-	list.out.text:SetText("Left out: " .. table.concat(out, ", "))
-	list:SetHeight(top + (rows > 0 and rows * ROW + 8 or 0) + (#out > 0 and OUT or 0))
+	-- (a rare you left out that spawns around here says more than that rares are left out)
+	local rares, names = ns.Rares.Around(), {}
+	for i, rare in ipairs(rares) do if i <= 2 or #rares == 3 then names[i] = T.Hex(C.text) .. rare.name .. "|r" end end
+	list.out.rares = #rares > 0 and rares or nil
+	list.out:SetShown(#out > 0 or #rares > 0)
+	list.out.text:SetText(#rares > 0 and "Keep an eye out: " .. table.concat(names, ", ") .. (#rares > #names and " and " .. #rares - #names .. " more" or "") or "Left out: " .. table.concat(out, ", "))
+	local bags = ns.db.bagLooks and not ns.db.listFolded and ns.Bags.List() or {}
+	list.bags:SetShown(#bags > 0)
+	list.bags:SetPoint("BOTTOMLEFT", 0, list.out:IsShown() and OUT or 0)
+	list.bags.text:SetText("In your bags: " .. (#bags == 1 and "1 look" or #bags .. " looks") .. " to collect")
+	list:SetHeight(top + (rows > 0 and rows * ROW + 8 or 0) + (list.out:IsShown() and OUT or 0) + (#bags > 0 and OUT or 0))
 	local number = at > 0 and tour and at or nil
 	if rows == 0 then list.at = nil return number end
 	list.steps:SetPoint("TOPLEFT", 4, -top - 2)
@@ -433,7 +467,7 @@ local function PaintSteps()
 	if list.at ~= spot and not list.steps:IsMouseOver() then
 		list.at = spot
 		-- (without it the list still works, it only stays where it was)
-		pcall(list.steps.ScrollToElementDataIndex, list.steps, math.max(1, at), ScrollBoxConstants.AlignBegin, 0, ScrollBoxConstants.NoScrollInterpolation)
+		pcall(list.steps.ScrollToElementDataIndex, list.steps, first, ScrollBoxConstants.AlignBegin, 0, ScrollBoxConstants.NoScrollInterpolation)
 	end
 	return number
 end
@@ -442,13 +476,18 @@ local function WithReward(stop, text)
 	if not reward then return text end
 	return RewardIcons(stop, 16) .. "  " .. T.Hex(C.text) .. reward .. "|r" .. (text ~= "" and "\n" .. text or "")
 end
-local function Fill(box, stop, text, number)
+local function Fill(box, stop, text, number, away)
 	text = WithReward(stop, text)
+	if stop.seen and ns.Rares.Macro(stop) then
+		local hint = InCombatLockdown() and "You can target it here after the fight" or stop.far and "Too far away to target. Click again when you are closer" or "Click to target it and mark it with a skull"
+		text = text .. (text ~= "" and "\n" or "") .. T.Hex(C.accent) .. hint .. "|r"
+	end
 	box.stop = stop
 	PaintTask(box.icon, box.text, stop)
 	box.lines:SetText(text)
 	box.lines:SetShown(text ~= "")
-	if box.number then box.number:SetText(number and "Step " .. number or "") end
+	box.number:SetText(away or number and "Step " .. number or "")
+	box.text:SetWidth(WIDE - box.inset - ((box.main or away) and 60 or EDGE))
 	local tall = math.max(14, box.text:GetStringHeight() or 0)
 	box.lines:SetPoint("TOPLEFT", box.inset, -EDGE - tall - 3)
 	if text ~= "" then tall = tall + 3 + (box.lines:GetStringHeight() or 0) end
@@ -458,13 +497,21 @@ end
 local number
 local function PaintBoxes()
 	local stop, near = E.target, {}
-	if stop and ns.db.arrow then Fill(list.main, stop, StepText(stop), number)
+	-- a rare that is really there goes before the rest: it won't be there for long
+	for _, rare in ipairs(ns.Rares.Seen()) do if not E.IsTarget(rare) then near[#near + 1] = rare end end
+	if stop and ns.db.arrow then
+		local text, ride = StepText(stop), A.rideText and A.ride
+		if ride then
+			local icon = ride.kind == "flight" and GOSSIP .. "TaxiGossipIcon" or ride.kind == "hearth" and "Interface\\Icons\\INV_Misc_Rune_01"
+			text = (icon and T.Inline(icon, 16) .. "  " or "") .. T.Hex(C.blue) .. A.rideText .. "|r" .. (text ~= "" and "\n" .. text or "")
+		end
+		Fill(list.main, stop, text, number)
 	else list.main.stop = nil list.main:Hide() end
 	for _, other in ipairs(E.Nearby()) do if not stop or other.key ~= stop.key then near[#near + 1] = other end end
 	-- never "and 1 more": then there is room for that one too
 	local count = #near <= NEAR + 1 and #near or NEAR
 	for i, box in ipairs(list.near) do
-		if i <= count then Fill(box, near[i], ns.db.arrowText and Lines(E.HereLines(near[i])) or "")
+		if i <= count then Fill(box, near[i], ns.db.arrowText and Lines(E.HereLines(near[i])) or "", nil, near[i].seen and near[i].distance and T.Yards(near[i].distance) or nil)
 		else box.stop = nil box:Hide() end
 	end
 	list.more:SetShown(#near > count)
@@ -480,11 +527,112 @@ local function PaintBoxes()
 	end
 	list:SetClampRectInsets(0, 0, y, 0)
 end
+-- Only a click on a button of the game's own kind may target something. Like the item, such a button can't be moved in
+-- combat and can't be part of the panel: it lies on top of the box of a rare, and is away during a fight.
+local marks, key = {}, nil
+local function Clicked(stop)
+	if not stop then return end
+	if not E.IsTarget(stop) then E.SetTarget(stop) end
+	C_Timer.After(0.3, function()
+		local targeted = ns.Rares.IsTargeted(stop)
+		local far = targeted == false or nil
+		if far == stop.far then return end
+		stop.far = far
+		if list:IsShown() and not A.dragging then
+			PaintBoxes()
+			A.PlaceRares()
+		end
+	end)
+end
+local function MakeMark(name)
+	local mark = CreateFrame("Button", name, UIParent, "SecureActionButtonTemplate")
+	mark:RegisterForClicks("AnyUp", "AnyDown")
+	mark:SetAttribute("type1", "macro")
+	mark:Hide()
+	return mark
+end
+local function Mark(index)
+	local mark = marks[index]
+	if mark then return mark end
+	mark = MakeMark()
+	marks[index] = mark
+	mark:SetFrameStrata("MEDIUM")
+	mark:SetFrameLevel(200)
+	mark:RegisterForDrag("LeftButton")
+	-- all the rest is up to the box below it
+	for _, script in ipairs({ "OnEnter", "OnLeave", "OnDragStart", "OnDragStop" }) do
+		mark:SetScript(script, function(self)
+			if script == "OnEnter" then self.box:LockHighlight() elseif script == "OnLeave" then self.box:UnlockHighlight() end
+			self.box:GetScript(script)(self.box)
+		end)
+	end
+	mark:SetScript("PostClick", function(self, button, down)
+		if down then return end
+		GameTooltip:Hide()
+		if button == "RightButton" then self.box:GetScript("OnClick")(self.box, button)
+		elseif button == "LeftButton" then Clicked(self.stop) end
+	end)
+	return mark
+end
+function A.PlaceRares()
+	if InCombatLockdown() or not list or A.dragging then return end
+	local count = 0
+	for _, box in ipairs(list:IsShown() and list.boxes or {}) do
+		local macro = box.stop and box.stop.seen and box:IsShown() and ns.Rares.Macro(box.stop)
+		local left, bottom = macro and box:GetLeft(), macro and box:GetBottom()
+		if macro and left and bottom then
+			count = count + 1
+			local mark = Mark(count)
+			if mark.box and mark.box ~= box then mark.box:UnlockHighlight() end
+			mark.box, mark.stop = box, box.stop
+			mark:SetAttribute("macrotext1", macro)
+			mark:SetScale(list:GetScale())
+			mark:SetSize(box:GetWidth(), box:GetHeight())
+			mark:ClearAllPoints()
+			mark:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", left, bottom)
+			mark:Show()
+		end
+	end
+	for index = count + 1, #marks do
+		if marks[index]:IsShown() then marks[index].box:UnlockHighlight() end
+		marks[index]:Hide()
+	end
+	-- the key does the same for the first one, whether the panel is there or not
+	local first
+	for _, rare in ipairs(ns.Rares.Seen()) do if not first or E.IsTarget(rare) then first = rare end end
+	if not key and first then
+		key = MakeMark("ATTCompassRareKey")
+		key:SetScript("PostClick", function(self, _, down) if not down then Clicked(self.stop) end end)
+	end
+	if key then
+		key.stop = first
+		key:SetAttribute("macrotext1", first and ns.Rares.Macro(first) or "")
+	end
+end
+local fight = CreateFrame("Frame")
+for _, event in ipairs({ "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED", "UI_SCALE_CHANGED", "DISPLAY_SIZE_CHANGED" }) do pcall(fight.RegisterEvent, fight, event) end
+fight:SetScript("OnEvent", function(_, event)
+	if not (list and ns.ready) then return end
+	if event == "PLAYER_REGEN_DISABLED" then
+		-- (the last moment it can still be hidden)
+		for _, mark in ipairs(marks) do
+			if mark:IsShown() then mark.box:UnlockHighlight() end
+			mark:Hide()
+		end
+	else A.PlaceRares() end
+end)
+function A.PaintBoxes()
+	if not list or not list:IsShown() or A.dragging then return end
+	PaintBoxes()
+	A.PlaceRares()
+end
 local function PaintList()
 	list:SetShown(ns.db.nearby and ns.ready and E.here ~= nil)
-	if not list:IsShown() then return end
-	number = PaintSteps()
-	PaintBoxes()
+	if list:IsShown() then
+		number = PaintSteps()
+		PaintBoxes()
+	end
+	A.PlaceRares()
 end
 local function ShowList(shown)
 	ns.db.nearby = shown
@@ -501,6 +649,7 @@ end
 ns.On("SCALE", function()
 	if not list then return end
 	PlaceList()
+	A.PlaceRares()
 	if list:IsShown() then PaintList() end
 end)
 
@@ -513,6 +662,7 @@ local function Groups(menu)
 		end, group[1])
 	end
 end
+A.Groups = Groups
 local function GroupMenu(owner)
 	GameTooltip:Hide()
 	if not (MenuUtil and MenuUtil.CreateContextMenu) then
@@ -606,13 +756,63 @@ function A.Update()
 end
 ns.On("UPDATED", function() if list then PaintList() end end)
 -- Walking changes what is close. (never under the mouse)
+local function Busy()
+	if not (list and list:IsShown()) or A.dragging or list:IsMouseOver() then return true end
+	for _, box in ipairs(list.boxes) do if box:IsShown() and box:IsMouseOver() then return true end end
+	return false
+end
 ns.On("MOVED", function()
-	if not (list and list:IsShown()) or A.dragging or list:IsMouseOver() then return end
-	for _, box in ipairs(list.boxes) do if box:IsShown() and box:IsMouseOver() then return end end
+	if Busy() then return end
 	-- (a route keeps its order while you walk)
 	if not E.Tour() then number = PaintSteps() end
 	PaintBoxes()
+	A.PlaceRares()
 end)
+ns.On("RARES", function() if not Busy() then PaintList() end end)
+
+-- What you carry whose look you don't have yet
+local function BagLine(item)
+	return T.Inline(E.Icon(item.o), 16) .. " " .. item.name .. (item.level and T.Hex(C.dim) .. " (level " .. item.level .. ")|r" or "")
+end
+local function BagMenu(owner)
+	GameTooltip:Hide()
+	if not (MenuUtil and MenuUtil.CreateContextMenu) then return end
+	MenuUtil.CreateContextMenu(owner, function(_, root)
+		local wear, sell = {}, {}
+		for _, item in ipairs(ns.Bags.List()) do table.insert(item.fits and wear or sell, item) end
+		if #wear > 0 then root:CreateTitle("Click to equip") end
+		for _, item in ipairs(wear) do root:CreateButton(BagLine(item), function() ns.Bags.Equip(item) end) end
+		if #sell > 0 then root:CreateTitle("Sell these to a vendor") end
+		for _, item in ipairs(sell) do
+			local line = root:CreateButton(BagLine(item))
+			if line and line.SetEnabled then line:SetEnabled(false) end
+		end
+		root:CreateDivider()
+		root:CreateButton("Don't show this", function()
+			ns.db.bagLooks = false
+			ns.Print("No more reminders of looks in your bags. You can bring them back in the options.")
+			PaintList()
+			ns.Fire("BAGS")
+		end)
+	end)
+end
+local function BagTip(owner)
+	GameTooltip:SetOwner(owner, "ANCHOR_BOTTOM")
+	GameTooltip:SetText("Looks you carry, but don't have yet")
+	local wear, sell = {}, {}
+	for _, item in ipairs(ns.Bags.List()) do table.insert(item.fits and wear or sell, item) end
+	for _, part in ipairs({ { "Equip them, or sell them to a vendor", wear }, { "You can't wear these now: sell them to a vendor", sell } }) do
+		if #part[2] > 0 then GameTooltip:AddLine(part[1], 1, 0.82, 0, true) end
+		for i, item in ipairs(part[2]) do if i <= 10 then GameTooltip:AddLine(BagLine(item), 1, 1, 1) end end
+		if #part[2] > 10 then GameTooltip:AddLine("and " .. #part[2] - 10 .. " more", 0.62, 0.65, 0.71) end
+	end
+	local stored = ns.Bags.Stored()
+	if #stored > 0 then GameTooltip:AddLine((#stored == 1 and "1 more is" or #stored .. " more are") .. " in your bank", 0.62, 0.65, 0.71) end
+	GameTooltip:AddLine("They count as soon as you have the look. Until then you are not sent out for them again.", 0.62, 0.65, 0.71, true)
+	GameTooltip:AddLine("Click to equip one", 0.43, 0.46, 0.52, true)
+	GameTooltip:Show()
+end
+ns.On("BAGS", function() if list and not Busy() then PaintList() end end)
 
 function A.MakeList()
 	list = CreateFrame("Frame", nil, UIParent)
@@ -628,6 +828,7 @@ function A.MakeList()
 		local left, top = list:GetLeft(), list:GetTop()
 		if left and top then ns.db.listPoint = { "TOPLEFT", "BOTTOMLEFT", left, top } end
 		PlaceList()
+		A.PlaceRares()
 	end
 	list:SetScript("OnDragStart", Drag)
 	list:SetScript("OnDragStop", Drop)
@@ -642,7 +843,14 @@ function A.MakeList()
 		button.hover:SetAllPoints()
 		if not T.Art(button.hover, "Options_List_Hover") then button.hover:SetColorTexture(1, 1, 1, 0.07) end
 		button:SetScript("OnEnter", function(self)
-			local stop = self.stop or self.entry and self.entry.stop
+			local stop, coming = self.stop or self.entry and self.entry.stop, self.entry and self.entry.coming
+			if coming then
+				GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+				GameTooltip:SetText("Turn in to " .. (coming.who or "the quest giver"), 1, 1, 1)
+				for _, quest in ipairs(coming.quests) do GameTooltip:AddLine(E.Name(quest), 1, 0.82, 0) end
+				GameTooltip:AddLine("Becomes a step as soon as you have finished the quest. This is where it fits on your way.", 0.62, 0.65, 0.71, true)
+				GameTooltip:Show()
+			end
 			if not stop then return end
 			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 			GameTooltip:SetText(E.Instruction(stop), 1, 1, 1)
@@ -652,14 +860,16 @@ function A.MakeList()
 			for i = 1, math.min(#rewards, 8) do GameTooltip:AddLine(T.Inline(E.Icon(rewards[i].o), 16) .. " " .. E.Name(rewards[i].o) .. T.Hex(C.dim) .. "  " .. E.KIND_LABEL[rewards[i].kind] .. "|r", 1, 1, 1) end
 			if #rewards > 8 then GameTooltip:AddLine("and " .. #rewards - 8 .. " more", 0.62, 0.65, 0.71) end
 			if stop.distance then GameTooltip:AddLine(T.Yards(stop.distance) .. " away", 0.62, 0.65, 0.71) end
-			GameTooltip:AddLine((E.IsTarget(stop) and "Click for details" or "Click to do this one now") .. ", right-click to skip and more, drag to move", 0.43, 0.46, 0.52, true)
+			GameTooltip:AddLine((stop.seen and "Click to be guided to it, target it and mark it with a skull" or E.IsTarget(stop) and "Click for details" or "Click to do this one now") .. ", right-click to skip and more, drag to move", 0.43, 0.46, 0.52, true)
 			GameTooltip:Show()
 		end)
 		button:SetScript("OnLeave", function() GameTooltip:Hide() end)
 		button:SetScript("OnClick", function(self, which)
 			GameTooltip:Hide()
 			local stop = self.stop or self.entry and self.entry.stop
+			if self.entry and self.entry.coming then return end
 			if which == "RightButton" then Menu(self, stop, true)
+			elseif stop and stop.seen and E.IsTarget(stop) then return
 			elseif stop and E.IsTarget(stop) then Details()
 			elseif stop then E.SetTarget(stop) end
 		end)
@@ -747,6 +957,17 @@ function A.MakeList()
 	list.out:SetScript("OnEnter", function(self)
 		T.Paint(self.text, C.text)
 		GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+		if self.rares then
+			GameTooltip:SetText("Rares that can be around here")
+			for _, rare in ipairs(self.rares) do
+				GameTooltip:AddLine(rare.name, 1, 0.82, 0)
+				for i, thing in ipairs(rare.things) do if i <= 5 then GameTooltip:AddLine(T.Inline(E.Icon(thing.o), 16) .. " " .. E.Name(thing.o), 1, 1, 1) end end
+			end
+			GameTooltip:AddLine("You left rares out, so your steps don't go there. If one shows up, it is added on top. The map has the places where they can be.", 0.62, 0.65, 0.71, true)
+			GameTooltip:AddLine("Click to choose what to show", 0.43, 0.46, 0.52, true)
+			GameTooltip:Show()
+			return
+		end
 		GameTooltip:SetText("Left out of the steps")
 		GameTooltip:AddLine("There is some of this here. It still counts for the bar, and the window has it under \"Everything here\".", 1, 1, 1, true)
 		GameTooltip:AddLine("Click to choose what to show", 0.43, 0.46, 0.52, true)
@@ -757,6 +978,26 @@ function A.MakeList()
 		GameTooltip:Hide()
 	end)
 	list.out:Hide()
+	-- and what you still have to do with what you found
+	list.bags = CreateFrame("Button", nil, list)
+	list.bags:SetSize(WIDE, OUT)
+	list.bags.text = T.Text(list.bags, "GameFontHighlightSmall", C.text)
+	list.bags.text:SetPoint("LEFT", EDGE, 2)
+	list.bags.text:SetWidth(WIDE - 2 * EDGE)
+	list.bags:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+	list.bags:RegisterForDrag("LeftButton")
+	list.bags:SetScript("OnDragStart", Drag)
+	list.bags:SetScript("OnDragStop", Drop)
+	list.bags:SetScript("OnClick", BagMenu)
+	list.bags:SetScript("OnEnter", function(self)
+		T.Paint(self.text, C.accent)
+		BagTip(self)
+	end)
+	list.bags:SetScript("OnLeave", function(self)
+		T.Paint(self.text, C.text)
+		GameTooltip:Hide()
+	end)
+	list.bags:Hide()
 	-- the boxes: your step as large as a title, with a gold edge, the others smaller
 	local function Box(main)
 		local box = CreateFrame("Button", nil, list)
@@ -776,10 +1017,9 @@ function A.MakeList()
 		box.lines:SetWidth(WIDE - box.inset - EDGE)
 		box.lines:SetWordWrap(true)
 		box.lines:SetSpacing(3)
-		if main then
-			box.number = T.Text(box, "GameFontHighlightSmall", C.dim, "RIGHT")
-			box.number:SetPoint("TOPRIGHT", -EDGE, -EDGE - 2)
-		end
+		box.main = main
+		box.number = T.Text(box, "GameFontHighlightSmall", C.dim, "RIGHT")
+		box.number:SetPoint("TOPRIGHT", -EDGE, -EDGE - 2)
 		box:Hide()
 		return box
 	end

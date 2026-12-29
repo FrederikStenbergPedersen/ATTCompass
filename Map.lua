@@ -73,6 +73,47 @@ local function Step(index)
 	steps[index] = step
 	return step
 end
+-- Where the rares can be that you left out, when you are close
+local places = {}
+local function Place(index)
+	local spot = places[index]
+	if spot then return spot end
+	spot = CreateFrame("Frame", nil, layer)
+	spot:SetSize(18, 18)
+	spot:SetFrameStrata("HIGH")
+	spot:SetFrameLevel(2850)
+	spot.icon = spot:CreateTexture(nil, "ARTWORK")
+	spot.icon:SetAllPoints()
+	T.Art(spot.icon, "VignetteKill", "Interface\\GossipFrame\\BattleMasterGossipIcon")
+	spot:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+		GameTooltip:SetText(self.rare.name, 1, 1, 1)
+		for i, thing in ipairs(self.rare.things) do if i <= 5 then GameTooltip:AddLine(T.Inline(E.Icon(thing.o), 16) .. " " .. E.Name(thing.o), 1, 1, 1) end end
+		GameTooltip:AddLine("A rare that can be here", 0.62, 0.65, 0.71, true)
+		GameTooltip:Show()
+	end)
+	spot:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	places[index] = spot
+	return spot
+end
+local function UpdatePlaces(map, canvas, zoom)
+	local count, width, height = 0, canvas:GetWidth(), canvas:GetHeight()
+	for _, rare in ipairs(ns.db.mapPins and E.here and E.here.place.map == map and ns.Rares.Around() or {}) do
+		for _, point in ipairs(rare.points or {}) do
+			local x, y = OnMap(point, map)
+			if x and count < 40 then
+				count = count + 1
+				local spot = Place(count)
+				spot.rare = rare
+				spot:SetScale(1 / zoom)
+				spot:ClearAllPoints()
+				spot:SetPoint("CENTER", canvas, "TOPLEFT", x * width * zoom, -y * height * zoom)
+				spot:Show()
+			end
+		end
+	end
+	for index = count + 1, #places do places[index]:Hide() end
+end
 local function UpdateSteps(map, canvas, zoom)
 	if not layer then
 		layer = CreateFrame("Frame", nil, canvas)
@@ -84,7 +125,10 @@ local function UpdateSteps(map, canvas, zoom)
 	local width, height = canvas:GetWidth(), canvas:GetHeight()
 	local shown, drawn, last = 0, 0, nil
 	-- (only on the map of a zone: on a whole continent they would be one heap)
-	for _, stop in ipairs(ns.db.mapPins and E.stops or {}) do
+	local all = {}
+	for _, stop in ipairs(ns.db.mapPins and E.stops or {}) do all[#all + 1] = stop end
+	for _, stop in ipairs(ns.db.mapPins and ns.Rares.Seen() or {}) do all[#all + 1] = stop end
+	for _, stop in ipairs(all) do
 		local x, y
 		if stop.point and not ns.session.skipped[stop.key] and (stop.point[1] == map or E.here and E.here.place.map == map and not stop.away) then
 			x, y = OnMap(stop.point, map)
@@ -139,6 +183,7 @@ function M.Update()
 	local zoom = map.GetCanvasScale and ns.Num(map:GetCanvasScale()) or 1
 	if zoom <= 0 then zoom = 1 end
 	UpdateSteps(map:GetMapID(), canvas, zoom)
+	UpdatePlaces(map:GetMapID(), canvas, zoom)
 	local point = M.shown or (ns.db.arrow and E.target and (ns.Arrow.Point() or E.Nearest(E.target.points, E.PlayerWorld())))
 	local x, y
 	if point then x, y = OnMap(point, map:GetMapID()) end
@@ -171,6 +216,7 @@ end
 ns.On("TARGET", function() M.Update() end)
 ns.On("MOVED", function() M.Update() end)
 ns.On("UPDATED", function() M.Update() end)
+ns.On("RARES", function() M.Update() end)
 
 ---------------------------------------------------------------------------
 -- Minimap button. MinimapButtonButton collects it too: either through LibDBIcon or by its name

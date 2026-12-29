@@ -1978,7 +1978,7 @@ local function Elsewhere(report, stop, here)
 end
 function E.Hidden(thing) return ns.char.hidden and ns.char.hidden[thing.key] end
 -- What you can leave out of the steps as a whole. It still counts, and stays in the lists of the window.
-E.GROUPS = { { "pvp", "PvP" }, { "trade", "Waylaid Crates and writs" }, { "dungeon", "Dungeon quests" } }
+E.GROUPS = { { "rare", "Rares" }, { "pvp", "PvP" }, { "trade", "Waylaid Crates and writs" }, { "dungeon", "Dungeon quests" } }
 local TRADE = -808 -- ATT's header "Trade Logistics" (it has no name of its own there)
 local function GroupOf(thing, place)
 	local pvp = (ns.att.HeaderConstants or {}).PVP
@@ -1990,6 +1990,8 @@ local function GroupOf(thing, place)
 		dungeon = dungeon or group.key == "instanceID"
 		group = group.sourceParent or group.parent
 	end
+	-- (a rare that belongs to a quest you are on is not in here: that is the quest)
+	if thing.rare and thing.verb == "Defeat" and not place.instance and thing.kind ~= "quest" and not thing.viaQuest then return "rare" end
 	-- (looking at the dungeon itself, its quests are what you are there for)
 	return dungeon and not place.instance and (thing.o.key == "questID" or thing.viaQuest) and "dungeon" or nil
 end
@@ -1999,6 +2001,10 @@ local function LeftOut(thing, place)
 	if thing.group == nil then thing.group = GroupOf(thing, place) or false end
 	return thing.group and out[thing.group] and thing.group or nil
 end
+-- (until Rares.lua is there: the game only finds a new file after a restart)
+ns.Rares = { Seen = function() return {} end, Around = function() return {} end }
+ns.Bags = { Has = function() return false end, List = function() return {} end, Stored = function() return {} end }
+function E.InGroup(thing, place, group) return GroupOf(thing, place) == group end
 function E.IsLeftOut(group) return ns.char.leftOut[group] and true or false end
 function E.LeaveOut(group, out)
 	ns.char.leftOut[group] = out and true or nil
@@ -2051,6 +2057,8 @@ function E.Stops(report, from)
 		local inDungeon = report.place.instance and thing.status == "dungeon"
 		local usable = (E.STATUS[thing.status].doable and (thing.points or thing.status == "active" or thing.status == "turnin")) or inDungeon
 		usable = usable and not thing.leave and ns.db.kinds[thing.kind] ~= false and not E.Hidden(thing)
+		-- (you have it with you, only its look is not yours yet: see Bags.lua)
+		usable = usable and (thing.viaQuest or not ns.Bags.Has(thing.o))
 		local out = usable and LeftOut(thing, report.place)
 		if out then report.leftOut[out] = (report.leftOut[out] or 0) + 1
 		elseif usable then
@@ -2187,7 +2195,10 @@ local function PlanNodes(report, stops, from)
 				break
 			end
 		end
-		opens[id] = Node({ "t" .. id }, Spots(finish.points), { last }) or (not finish.points and last) or nil
+		local node = Node({ "t" .. id }, Spots(finish.points), { last })
+		-- (a quest you are on: where it is handed in is already part of the way)
+		if node and started then node.comes = { quest = quest, who = finish.who, whoID = finish.whoID, points = finish.points } end
+		opens[id] = node or (not finish.points and last) or nil
 	end
 	local taken, helped = {}, {}
 	for _, stop in ipairs(stops) do
@@ -2525,7 +2536,7 @@ local function AreaByArea(report, nodes, from, fixed)
 			local part, copyOf, first = {}, {}, nil
 			for _, node in ipairs(list) do
 				if (late[node] or false) == wanted then
-					local copy = { tags = node.tags, stop = node.stop, spots = {}, after = {} }
+					local copy = { tags = node.tags, stop = node.stop, comes = node.comes, spots = {}, after = {} }
 					for _, world in ipairs(node.field or node.spots) do
 						if #copy.spots < MAX_SPOTS and (E.AreaOf(report.place, world) or 0) == area then copy.spots[#copy.spots + 1] = world end
 					end
@@ -2598,7 +2609,7 @@ local function AreaByArea(report, nodes, from, fixed)
 	local function Run(list)
 		local part, first = {}, nil
 		for _, node in ipairs(list) do
-			local copy = { tags = node.tags, stop = node.stop, spots = node.spots, spot = node.spot, after = {} }
+			local copy = { tags = node.tags, stop = node.stop, comes = node.comes, spots = node.spots, spot = node.spot, after = {} }
 			part[#part + 1] = copy
 			placed[node] = true
 			if node == fixed then first = copy end
@@ -2685,6 +2696,120 @@ end
 -- Looking ahead is never perfect: with the real distances a plan is usually shorter, but not always. So it is made with
 -- them and in straight lines, with each length of trip, and the one that is the least walking wins
 -- (quick: only the kind it was last time, so the arrow never waits for this)
+-- The last plan without what is done, and with what is new fitted in. What was shown as next stays next
+local function KeptOrder(report, nodes, from, fixed, home, early, here)
+	if not next(planRank) then return nil end
+	local known, new, seq, placed, front = {}, {}, {}, {}, 0
+	for index, node in ipairs(nodes) do
+		node.index, node.rank = index, nil
+		for _, tag in ipairs(node.tags) do
+			local rank = planRank[tag]
+			if rank and (not node.rank or rank < node.rank) then node.rank = rank end
+		end
+		if node == fixed then node.rank = 0 end
+		if node.rank and not (early and early[node.tags]) then known[#known + 1] = node else new[#new + 1] = node end
+	end
+	if #known == 0 then return nil end
+	-- (what is left to do here comes before all the rest)
+	for _, node in ipairs(known) do
+		if here and here[node.tags] then front = front + 1 elseif here and node ~= fixed then node.rank = node.rank + #nodes * 10 end
+	end
+	table.sort(known, function(a, b) if a.rank ~= b.rank then return a.rank < b.rank end return a.index < b.index end)
+	local isNew = {}
+	for _, node in ipairs(new) do isNew[node] = true end
+	local function Copy(node) return { tags = node.tags, stop = node.stop, comes = node.comes, spots = node.spots, spot = node.spot, node = node } end
+	-- (nothing goes before what it needs)
+	local waiting = known
+	while #waiting > 0 do
+		ns.Breathe()
+		local later = {}
+		for _, node in ipairs(waiting) do
+			local free = true
+			for _, need in ipairs(node.after) do free = free and (placed[need] or isNew[need]) end
+			if free or node == fixed then
+				placed[node] = true
+				seq[#seq + 1] = Copy(node)
+			else later[#later + 1] = node end
+		end
+		if #later == #waiting then return nil end
+		waiting = later
+	end
+	-- each at the spot that lies best on the way
+	local function Settle()
+		for _ = 1, 2 do
+			local here = from
+			for index, copy in ipairs(seq) do
+				local following, best, least = seq[index + 1], nil, nil
+				for _, world in ipairs(copy.spots) do
+					local yards = Cost(here, world) + (following and Cost(world, following.spot) or 0)
+					if not least or yards < least then best, least = world, yards end
+				end
+				copy.spot = best
+				here = best
+			end
+		end
+	end
+	Settle()
+	-- what is new: while you are in its area, otherwise where it is the smallest detour. What is right here goes first
+	for _, node in ipairs(new) do
+		node.near = false
+		for _, world in ipairs(node.spots) do node.near = node.near or (E.AreaOf(report.place, world) or 0) == home end
+	end
+	table.sort(new, function(a, b) if a.near ~= b.near then return a.near end return a.index < b.index end)
+	while #new > 0 do
+		local later = {}
+		for _, node in ipairs(new) do
+			ns.Breathe()
+			local free, low, high, at = true, fixed and 2 or 1, #seq + 1, {}
+			for index, copy in ipairs(seq) do at[copy.node] = index end
+			for _, need in ipairs(node.after) do
+				if at[need] then low = math.max(low, at[need] + 1) else free = false end
+			end
+			for index, copy in ipairs(seq) do
+				for _, need in ipairs(copy.node.after) do if need == node then high = math.min(high, index) end end
+			end
+			if free then
+				local best, where, spot
+				local now = early and early[node.tags] and home
+				if now then
+					front = front + 1
+					high = math.max(low, math.min(high, front))
+				end
+				local function Try(inside)
+					local busy = false
+					for index = math.min(low, high), high do
+						local a, b = index == 1 and from or seq[index - 1].spot, seq[index] and seq[index].spot
+						local area = inside and (E.AreaOf(report.place, a) or 0)
+						local any = false
+						for _, world in ipairs(not (inside and now and area ~= now) and node.spots or {}) do
+							if not inside or (E.AreaOf(report.place, world) or 0) == area then
+								any = true
+								local extra = Cost(a, world) + (b and Cost(world, b) - Cost(a, b) or 0)
+								if not best or extra < best then best, where, spot = extra, index, world end
+							end
+						end
+						if any then busy = true elseif busy then return end
+					end
+				end
+				Try(true)
+				if not best then
+					-- (elsewhere: not before what is left to do here)
+					local first = low
+					while seq[first] and first < high and (E.AreaOf(report.place, seq[first].spot) or 0) == home do first = first + 1 end
+					low = first
+					Try(false)
+				end
+				local copy = Copy(node)
+				copy.spot = spot
+				table.insert(seq, where, copy)
+			else later[#later + 1] = node end
+		end
+		if #later == #new then return nil end
+		new = later
+	end
+	Settle()
+	return seq
+end
 local function ShortestOf(report, nodes, from, fixed, quick)
 	local was, last, real, longer = clearing, before, walked, detour
 	local best, least, at, old, chosen, told
@@ -2710,6 +2835,38 @@ local function ShortestOf(report, nodes, from, fixed, quick)
 		for _, node in ipairs(seq) do yards, here = yards + Cost(here, node.spot), node.spot end
 		if not best or #seq > #best or #seq == #best and yards < least * (chosen == plans[1] and enough or 1) then
 			best, least, at, old, chosen, told = seq, yards, clearing, before, plan, ns.char.lastRoute
+		end
+	end
+	-- the order you were shown stays, unless the new one is really shorter
+	-- (in another area than you were sent to: then what is right there may go first)
+	local kept = trip and KeptOrder(report, nodes, from, fixed, told.at)
+	-- an area is cleared before you leave it: what can be done here now, but was meant for later, comes forward
+	local early, left, here = nil, {}, {}
+	for index, node in ipairs(kept or {}) do
+		if (E.AreaOf(report.place, node.spot) or 0) ~= told.at then
+			for later = index, #kept do left[kept[later].tags] = true end
+			break
+		end
+	end
+	for _, node in ipairs(kept and best or {}) do
+		if (E.AreaOf(report.place, node.spot) or 0) ~= told.at then break end
+		here[node.tags] = true
+		if left[node.tags] then
+			early = early or {}
+			early[node.tags] = true
+		end
+	end
+	if early then kept = KeptOrder(report, nodes, from, fixed, told.at, early, here) end
+	if kept and #kept == #nodes and #kept > 0 then
+		local yards, here = 0, from
+		for _, node in ipairs(kept) do yards, here = yards + Cost(here, node.spot), node.spot end
+		local function Begin(seq) return seq[1] and (E.AreaOf(report.place, seq[1].spot) or 0) end
+		local strayed = told.at ~= was and told.at ~= Begin(kept) and Begin(best) == told.at
+		if not strayed and least >= yards then
+			best, least = kept, yards
+			local area = Begin(kept)
+			if area ~= was then at, old = area, was else at, old = was, last end
+			told.kept = true
 		end
 	end
 	clearing, before, trip, ns.char.lastRoute = at, old, chosen, told
@@ -2752,13 +2909,19 @@ function E.Route(report, stops, from, first)
 		ns.Path.Learn(spots)
 	end
 	planRank = {}
+	local coming, at = {}, ""
 	for index, node in ipairs(seq) do
 		for _, tag in ipairs(node.tags) do planRank[tag] = planRank[tag] or index end
 		if node.stop then
 			node.stop.routed = true
 			route[#route + 1] = node.stop
+			at = node.stop.key
+		elseif node.comes then
+			coming[at] = coming[at] or {}
+			table.insert(coming[at], node.comes)
 		end
 	end
+	E.coming = coming
 	-- (a step whose position belongs to another map of this zone still counts)
 	for _, stop in ipairs(open) do if not stop.routed then stop.routed = true route[#route + 1] = stop end end
 	for _, stop in ipairs(rest) do route[#route + 1] = stop end
@@ -2918,7 +3081,8 @@ end
 -- Picks what the arrow points at. A step someone chose stays until it's done. Otherwise it's the best one,
 -- and it only changes for something clearly better, so it doesn't jump around while walking.
 local CLEARLY_BETTER = 400
-local function ChooseTarget(samePlace)
+local ChooseTarget
+function ChooseTarget(samePlace)
 	local old, first = E.target, FirstStop()
 	local tour = E.Tour()
 	if old then
@@ -2941,9 +3105,10 @@ local function ChooseTarget(samePlace)
 		if E.pinned then
 			-- picked by hand: stays, whatever zone we walk through on the way
 			if not E.TargetDone(old) then return end
+			if old.seen and E.BeforeRare() then return ChooseTarget(samePlace) end
 			-- this step is done: move on to the next one towards what was asked for
 			local goal = old.goal
-			if goal and not E.Collected(goal.o) and not (goal.o.key == "questID" and Done(goal.o.questID)) then
+			if goal and not E.Collected(goal.o) and (goal.viaQuest or not ns.Bags.Has(goal.o)) and not (goal.o.key == "questID" and Done(goal.o.questID)) then
 				local ok, thing = pcall(E.Describe, goal.o)
 				if ok and (thing.status == "blocked" or thing.status == "active" or thing.status == "turnin" or thing.points) then
 					E.target = E.StopFor(thing)
@@ -2955,12 +3120,26 @@ local function ChooseTarget(samePlace)
 	E.pinned = false
 	E.target = first
 end
+-- A rare that was there for a moment: afterwards you go on with what you were doing. True when there was something
+local beforeRare
+function E.BeforeRare()
+	local before = beforeRare
+	beforeRare = nil
+	E.target, E.pinned = before and before.target, before and before.target and before.pinned or false
+	if before and not before.arrow then ns.db.arrow = false end
+	return E.target ~= nil
+end
+function E.BackFromRare()
+	E.BeforeRare()
+	ChooseTarget(true)
+	ns.Fire("TARGET")
+end
 -- Whether a step picked by hand is over: the Thing is collected, or its quest moved on (accepted, finished, handed in)
 function E.TargetDone(stop)
 	local thing = stop.lead
 	local quest = thing.viaQuest or (thing.o.key == "questID" and thing.o) or nil
 	if E.Collected(thing.o) then return true end
-	if not quest then return false end
+	if not quest then return ns.Bags.Has(thing.o) end
 	return Done(quest.questID) and not thing.helps or E.QuestStatus(quest) ~= thing.status
 end
 
@@ -3166,6 +3345,20 @@ function E.IsTarget(stop)
 end
 E.First = FirstStop
 -- The steps the arrow goes through, in order, and which of them it is at (0: one picked by hand that is not among them)
+-- What comes after a step without being one yet: quests you are on, where they are handed in once they are finished
+function E.ComingAfter(stop, following)
+	local list = {}
+	for _, one in ipairs(E.OnTour() and E.coming and E.coming[stop.key] or {}) do
+		-- (you are there anyway for the step before or after it: then that one says it)
+		local id = one.whoID
+		if not (id and (stop.lead.whoID == id or following and following.lead.whoID == id)) and not Done(one.quest.questID) then
+			local last = list[#list]
+			if last and last.whoID == id then last.quests[#last.quests + 1] = one.quest
+			else list[#list + 1] = { who = one.who, whoID = id, points = one.points, quests = { one.quest } } end
+		end
+	end
+	return list
+end
 function E.Upcoming()
 	local steps, at = {}, 0
 	if E.Tour() then steps = TourSteps()
@@ -3305,6 +3498,8 @@ function E.QuestItem(stop)
 	end
 end
 function E.SetTarget(stop)
+	if not (stop and stop.seen) then beforeRare = nil
+	elseif not (E.target and E.target.seen) then beforeRare = { target = E.target, pinned = E.pinned, arrow = ns.db.arrow } end
 	E.target, E.pinned = stop, stop ~= nil
 	if stop then
 		ns.session.skipped[stop.key] = nil
@@ -3653,8 +3848,11 @@ local LINES = {
 	{ "boat", "Alliance", { "Feathermoon", 1, -4197.3, 3286.6 }, { "the Forgotten Coast", 1, -4347.8, 2444.4 } },
 }
 -- Rough times in seconds: only good enough to compare ways with each other
-local FLY, BOARD_FLIGHT, BOARD_LINE, HEARTH = 1 / 28, 20, 200, 25
-local FAR, WORTH_IT = 110, 60
+-- (boarding a flight takes longer than this, but then you can sit back: when it is about as quick, it is the better way)
+local FLY, BOARD_FLIGHT, BOARD_LINE, HEARTH = 1 / 26, 5, 200, 25
+local AROUND = 1.1 -- nobody rides in a straight line
+-- What a ride has to save. A flight costs you nothing, a boat may keep you waiting for longer than that
+local FAR, WORTH_IT, WORTH_FLIGHT = 110, 60, 5
 local HEARTH_WORTH = 120 -- it is only ready now and then: not for a short walk
 local ON_FOOT, MOUNTED, RIDES_FROM = 7, 11, 40 -- yards a second, and the level most have a mount from
 -- How fast you get around: on foot, or on the mount you were last seen on
@@ -3792,13 +3990,16 @@ local function Quickest(me, goal, WALK, inn, innName)
 	end
 	return finish.time, rides
 end
-function E.Journey(me, point)
+-- 'going': you are being led to a ride already. Then it stays, as long as it is quicker at all
+function E.Journey(me, point, going)
 	local goal = me and point and E.World(point)
 	if not goal then return nil end
-	local straight, walk = E.Distance(me, point), 1 / Speed()
+	local straight, walk = E.Distance(me, point), AROUND / Speed()
 	if straight and straight * walk < FAR then return nil end
 	local time, rides = Quickest(me, goal, walk)
-	if time and straight and straight * walk - time < WORTH_IT then time, rides = straight * walk, {} end
+	local worth = going and 0 or WORTH_FLIGHT
+	for _, ride in ipairs(not going and rides or {}) do if ride.kind ~= "flight" then worth = WORTH_IT end end
+	if time and straight and straight * walk - time < worth then time, rides = straight * walk, {} end
 	local name, inn = nil, nil
 	if ns.db.hearth and HearthReady() then name, inn = E.Inn() end
 	if inn and StaysThere(me, inn, goal) then

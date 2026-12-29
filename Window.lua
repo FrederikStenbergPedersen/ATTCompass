@@ -841,7 +841,9 @@ local function Build()
 	if filter.SetSelectionText then filter:SetSelectionText(function()
 		local on = {}
 		for _, kind in ipairs(E.KINDS) do if ns.db.kinds[kind] ~= false then on[#on + 1] = kind end end
-		if #on == #E.KINDS then return "Show: everything" end
+		local out = {}
+		for _, group in ipairs(E.GROUPS) do if E.IsLeftOut(group[1]) then out[#out + 1] = group[2] end end
+		if #on == #E.KINDS then return #out == 0 and "Show: everything" or "Show: all but " .. (#out == 1 and out[1] or #out .. " groups") end
 		return "Show: " .. (#on == 1 and names[on[1]]:lower() or #on .. " kinds")
 	end) end
 	filter:SetupMenu(function(_, menu)
@@ -854,6 +856,9 @@ local function Build()
 				if MenuResponse then return MenuResponse.Refresh end
 			end, kind)
 		end
+		-- parts of those that only leave your steps and the route: they still count, and stay in the lists
+		menu:CreateTitle("In your steps")
+		ns.Arrow.Groups(menu)
 		if ns.HasOptions() then
 			menu:CreateButton("All options...", ns.OpenOptions)
 			return
@@ -982,6 +987,8 @@ end
 local nameTries = 0
 local BROKEN = "Something went wrong while reading ATT's data. This does not mean you are finished here.\n\nIt can happen after an ATT update. Type /reload first. If it comes back, type /compass debug and pass on what it prints."
 function W.Refresh(keepPlace)
+	-- (what is left out can also change on the steps panel)
+	if W.filter and W.filter.UpdateText then pcall(W.filter.UpdateText, W.filter) end
 	if not (frame and frame:IsShown()) then return end
 	local report, entries, title, sub, empty = Report(), {}, "", "", nil
 	header.bar:Hide()

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.16.0
+
+- What is shown as the next step stays the next step. After every finished step the route was worked out from scratch, which could move steps far up or down the list for no good reason. Now it keeps its order, fits in what is new, and only changes when another way is shorter. Clearing an area before you leave it still goes first.
+- The list now also shows where the quests you are on get handed in, in grey, at the place where that fits on your way. Before, that step appeared out of nowhere once the quest was finished.
+- Rares can be left out of your steps by themselves, so you are not sent to enemies that are often not there. Everything else under Appearances stays, and rares still count. Tick them again when you want to hunt.
+- A rare you left out is not forgotten. When you are close to where one can be that still has something for you, the line below your steps says "Keep an eye out", with its name. Hover over it to see what you miss; the places where it can be are on your map.
+- When that rare is really there, it is added on top of your steps, with how far it is. Your own step and the arrow stay as they are. Click the rare to target it, put a skull on it and be guided to it, or set a key for that in the key bindings of the game. When it is dead the arrow goes on with what you were doing. This makes no sound and works next to a rare scanner, or without one.
+- What you leave out of your steps (rares, PvP, Waylaid Crates and writs, dungeon quests) is now also in the "Show" menu of the window, next to the kinds of things. Before, it was only in the right-click menu of a step.
+- An enemy is no longer a step once you carry what you need from it. Before, an item you had not equipped yet kept sending you back. It counts as soon as you have its look, and it becomes a step again when you give the item away without it.
+- New line below your steps: how many looks you carry but don't have yet. Click it to equip one. What is in your bank is remembered too.
+- At a vendor, a button shows those items and sells them for their look, also what your class can't wear. You choose what goes, nothing is sold before you click, blue and better items are not ticked beforehand, and it stops when a look does not come in. With Auctionator you also see what they go for at the auction house.
+- A flight is now suggested whenever it is about as quick as riding, and the box of your step says so too: "Fly from Camp Taurajo to Crossroads". Before, it had to save a full minute, so on a fast mount it hardly ever came up.
+
 ## 0.15.1
 
 - The goal you are working on now has a clean gold edge in "What do you want to finish?", instead of a stretched yellow glow.
