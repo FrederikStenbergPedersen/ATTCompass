@@ -281,12 +281,23 @@ local function Get(key)
 	if key == "minimap" then return not ns.db.minimap.hide end
 	return ns.db[key] and true or false
 end
-local shownAs, category = {}, nil -- what the page last knew: some choices also change elsewhere
+local shownAs = {} -- what the page last knew: some choices also change elsewhere
 local NEEDS = {}
 for _, option in ipairs(OPTIONS) do NEEDS[option[1]] = option[1] ~= "size" and option[1] ~= "count" and option[1] ~= "button" and option[4] or nil end
 -- On, and so is everything it depends on
 local Works
 function Works(key) return Get(key) and (not NEEDS[key] or Works(NEEDS[key])) end
+-- The page only looks again at what hangs directly on a choice, not at what hangs on that: tell those too, or they stay grey
+local category
+local function Below(key)
+	for _, option in ipairs(OPTIONS) do
+		local child = option[1]
+		if category and NEEDS[child] == key then
+			pcall(Settings.NotifyUpdate, "ATTCompass_" .. child)
+			Below(child)
+		end
+	end
+end
 local function Set(key, value)
 	shownAs[key] = value
 	if key == "minimap" then
@@ -297,6 +308,7 @@ local function Set(key, value)
 	end
 	ns.Map.Update()
 	ns.Fire("TARGET")
+	Below(key)
 end
 local function BuildOptions()
 	local page, layout = Settings.RegisterVerticalLayoutCategory("ATT Compass")
@@ -350,6 +362,7 @@ ns.On("TARGET", function()
 		if category and shownAs[key] ~= Get(key) then
 			shownAs[key] = Get(key)
 			pcall(Settings.NotifyUpdate, "ATTCompass_" .. key)
+			Below(key)
 		end
 	end
 end)
@@ -413,6 +426,7 @@ SlashCmdList.ATTCOMPASS = function(message)
 			E.here and E.here.place.name or "none", tostring(ns.att and ns.att.CurrentMapID), stop and E.Instruction(stop) or "none",
 			stop and stop.point and table.concat(stop.point, " ") or "none", stop and stop.distance and ns.Theme.Yards(stop.distance) or "none",
 			me and "known" or "unknown", ns.Num(GetPlayerFacing and GetPlayerFacing()) and "known" or "unknown"))
+		for _, line in ipairs(E.DebugNeeds(stop)) do ns.Print(line) end
 	elseif command == "help" then
 		ns.Print("/compass - open the window; /compass options - all options; /compass addons - addons that make Compass better; /compass route - start or stop the route through this zone; /compass stop - stop guiding; /compass unhide - bring back everything you hid; /compass arrow - show or hide the arrow; /compass steps - show or hide the steps; /compass scale 1.1 - resize; /compass reset - undo hidden steps and moved windows; /compass testrare - try the alert for rares; /compass debug - show errors")
 	else

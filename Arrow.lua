@@ -327,7 +327,7 @@ events:SetScript("OnEvent", function(_, event)
 	if event == "BAG_UPDATE_COOLDOWN" then Charges()
 	elseif event ~= "PLAYER_REGEN_ENABLED" or itemLate then A.PlaceItem() end
 	-- ("Wool Cloth 12/60")
-	if event == "BAG_UPDATE_DELAYED" and E.target and (E.target.lead.bring or E.target.lead.fetch) and A.PaintBoxes then A.PaintBoxes() end
+	if event == "BAG_UPDATE_DELAYED" and E.target and (E.target.lead.bring or E.target.lead.fetch or E.target.lead.startItem) and A.PaintBoxes then A.PaintBoxes() end
 end)
 
 ---------------------------------------------------------------------------
@@ -1198,6 +1198,8 @@ function A.MakeList()
 				if total > 0 then GameTooltip:AddDoubleLine(E.KIND_PLURAL[kind], have .. " of " .. total, 1, 1, 1, color[1], color[2], color[3]) end
 			end
 		end
+		local without = E.NotCounted(report)
+		if without then GameTooltip:AddLine(without, C.dim[1], C.dim[2], C.dim[3], true) end
 		if E.overall then
 			GameTooltip:AddLine(" ")
 			GameTooltip:AddDoubleLine("Everything in the game", E.Percent(E.overall), 1, 0.82, 0, 1, 1, 1)

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.20.0
+
+- Mounts at vendors ATT knows no reputation for, like the Lavender Kodo from Tylana Clawhoof, are no longer steps before your standing is high enough. Compass reads it from the item itself, or from the other mounts of that kind. When a vendor's window says you can't buy something yet, Compass now goes by that too.
+- You can leave out "Mounts/toys/pets from vendors" as a whole, on the steps panel and under "Show".
+- The route looks past the border of the zone. When the zone itself is done, everything it still has for you in other zones is planned as one trip, with the quests that opens and the way back, so you go back and forth less.
+- What to buy at the auction house looks ahead: when handing over Wool, Silk and Mageweave opens the donation of Runecloth, that is on the list too, so one trip is enough.
+- Fixed with Shortest Path Forever: in Undercity the arrow sent you on a walk of thousands of yards to somebody right next to you, like Owen Thadd or Apothecary Zinge. It took their place for the ruins above the city. Compass now always asks on the map a place belongs to, in every zone.
+- Library books make sense now: "Find Arcanic Systems Manual" leads to where the book lies and says who to take it to. Only when you have it with you is there a step to hand it over. This goes for all of them, and for other quests somebody only takes when you bring an item for it.
+- The tooltip of the progress bar says what the numbers of your character leave out: "Not counted: 3 quests, 257 recipes and 6 others for professions you don't have". Your whole account still counts them.
+- Hiding the arrow also hides the arrow on the flight map.
+- In the options, "Show where to fly on the flight map" and "Use your Hearthstone" no longer stay grey after you switch the arrow off and on again.
+
 ## 0.19.3
 
 - The route of a zone no longer sends you to another zone to hand in a quest that has nothing to do with it. When you are in that zone anyway, it does come along.

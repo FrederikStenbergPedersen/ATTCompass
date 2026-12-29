@@ -19,7 +19,10 @@ local asked           -- { goal, since } while waiting for an answer
 local pause, paused = 0, nil -- no question before this moment, for this goal
 
 local function Away(a, b) return math.sqrt((a[2] - b[2]) ^ 2 + (a[3] - b[3]) ^ 2) end
-local function Close(a, b, yards) return a and b and a[1] == b[1] and Away(a, b) <= yards end
+-- (right above each other, but on another map: not the same place)
+local function Close(a, b, yards)
+	return a and b and a[1] == b[1] and (not a.map or not b.map or a.map == b.map) and Away(a, b) <= yards
+end
 
 local function Finder()
 	local api = type(_G.ShortestPathForever) == "table" and _G.ShortestPathForever.API
@@ -29,15 +32,19 @@ end
 function P.Ready() return Finder() ~= nil end
 function P.Reset() route, asked, pause, paused = nil, nil, 0, nil end
 
--- A place in the world as a map with 0 to 1 on it, which is how you ask
-local function Place(world)
-	if not C_Map.GetMapPosFromWorldPos then return nil end
-	local ok, map, position = pcall(C_Map.GetMapPosFromWorldPos, world[1], CreateVector2D(world[2], world[3]))
+-- A place in the world as a map with 0 to 1 on it, which is how you ask. On its own map when that is known: one spot can
+-- hold a city and the ground above it, and the map says which of them is meant
+local function On(world, own)
+	local ok, map, position = pcall(C_Map.GetMapPosFromWorldPos, world[1], CreateVector2D(world[2], world[3]), own)
 	map = ok and ns.Num(map)
-	if not (map and position) then return nil end
+	if not (map and position) or own and map ~= own then return nil end
 	local x, y = position:GetXY()
 	x, y = ns.Num(x), ns.Num(y)
-	return x and y and { map = map, x = x, y = y } or nil
+	return x and y and (not own or x >= 0 and x <= 1 and y >= 0 and y <= 1) and { map = map, x = x, y = y } or nil
+end
+local function Place(world)
+	if not C_Map.GetMapPosFromWorldPos then return nil end
+	return world.map and On(world, world.map) or On(world)
 end
 local function Take(goal, path)
 	local spots, along = {}, {}
@@ -139,7 +146,7 @@ local function Measure()
 	return api.EstimateWalks
 end
 local function Cell(world)
-	if not world.cell then world.cell = world[1] * 1e8 + (math.floor(world[2] / CELL) + 2000) * 1e4 + math.floor(world[3] / CELL) + 2000 end
+	if not world.cell then world.cell = (world.map or 0) * 1e10 + world[1] * 1e8 + (math.floor(world[2] / CELL) + 2000) * 1e4 + math.floor(world[3] / CELL) + 2000 end
 	return world.cell
 end
 -- (each direction by itself: you can jump down where you can't climb up)

@@ -64,14 +64,13 @@ function A.Paid(stop) for _, item in ipairs(stop.items) do Mail(item.id, Mailed(
 function A.Steps(reports, place, me)
 	local needs, order, whom, seen = {}, {}, {}, {}
 	forStep, counted = {}, {}
-	for _, report in ipairs(reports) do
-		for _, thing in ipairs(report.handIns or {}) do
+	local function Look(report, thing, ahead)
 			local quest = thing.viaQuest or thing.o
 			local one = seen[quest.questID]
 			if A.Rewarded(thing) then one = false -- (another reward of it can still be wanted)
 			elseif one == nil then
 				-- (that zone was looked at a while ago)
-				local status = E.QuestStatus(quest)
+				local status = E.QuestStatus(quest, ahead)
 				if ns.att.IsQuestFlaggedCompleted(quest.questID) then status = "done" end
 				one = (status == "item" or status == "ready" or status == "active" and thing.wants) and not E.Hidden(thing) and { things = {}, items = {}, place = report.place, who = status == "active" and (E.Name(quest)) or thing.who } or false
 				-- all of it has to be possible, or the rest is no use
@@ -90,6 +89,29 @@ function A.Steps(reports, place, me)
 				end
 			end
 			if one and not E.Collected(thing.o) then one.things[#one.things + 1] = thing end
+	end
+	local later = {}
+	for _, report in ipairs(reports) do
+		for _, thing in ipairs(report.handIns or {}) do
+			local quest = thing.viaQuest or thing.o
+			if not ns.att.IsQuestFlaggedCompleted(quest.questID) and E.QuestStatus(quest) == "blocked" then later[#later + 1] = { report, thing, quest }
+			else Look(report, thing) end
+		end
+	end
+	-- what opens once you have handed over the rest of this list: you want that with you on the same trip (Runecloth comes
+	-- after Wool, Silk and Mageweave)
+	local more = true
+	while more do
+		more = false
+		for index = #later, 1, -1 do
+			local report, thing, quest = unpack(later[index])
+			local open = true
+			for _, before in ipairs(E.Missing(quest)) do open = open and seen[before.questID] end
+			if open then
+				table.remove(later, index)
+				Look(report, thing, true)
+				more = true
+			end
 		end
 	end
 	local lists = { mail = {}, bank = {}, shop = {} }

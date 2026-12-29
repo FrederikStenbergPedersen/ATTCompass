@@ -352,7 +352,7 @@ local function PaintRow(row, entry)
 		row.title:SetText((E.Name(thing.o)))
 		local sub
 		-- (for another character only what holds for anyone)
-		if thing.startItem and (entry.member or not thing.reason and thing.status ~= "blocked") then sub = "Starts from an item" .. (thing.who and ". " .. E.Source(thing) or "")
+		if thing.startItem and (entry.member or not thing.reason and thing.status ~= "blocked") then sub = (thing.taker and "First find what " .. thing.taker .. " wants" or "Starts from an item") .. (thing.who and ". " .. E.Source(thing) or "")
 		elseif entry.member and thing.kind == "quest" then sub = thing.who and "Pick up from " .. thing.who or thing.points and T.Where(thing.points[1]) or "Quest"
 		elseif entry.member then sub = thing.viaQuest and not thing.helps and "Reward from " .. (E.Name(thing.viaQuest)) or thing.who and thing.verb and thing.verb .. " " .. thing.who or E.KIND_LABEL[thing.kind]
 		elseif thing.status == "blocked" then
@@ -905,6 +905,8 @@ local function Build()
 		GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
 		GameTooltip:SetText(report.place.name, 1, 0.82, 0)
 		for _, line in ipairs(T.Goals(report)) do GameTooltip:AddLine(line) end
+		local without = E.NotCounted(report)
+		if without then GameTooltip:AddLine(without, C.dim[1], C.dim[2], C.dim[3], true) end
 		GameTooltip:AddLine("Click to choose what to work on", 0.43, 0.46, 0.52)
 		GameTooltip:Show()
 	end)

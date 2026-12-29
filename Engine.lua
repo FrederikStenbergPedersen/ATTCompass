@@ -54,7 +54,8 @@ function E.World(point)
 		local ok, continent, position = pcall(C_Map.GetWorldPosFromMapPos, point[1], CreateVector2D(point[2] / 100, point[3] / 100))
 		if ok and continent and position then
 			local north, west = position:GetXY()
-			world = { continent, north, west }
+			-- (with its map: under Undercity's place in the world lies the city, above it the ruins)
+			world = { continent, north, west, map = point[1] }
 		end
 		worldCache[key] = world
 	end
@@ -64,7 +65,7 @@ function E.PlayerWorld()
 	if UnitPosition then
 		local north, west, _, continent = UnitPosition("player")
 		north, west, continent = ns.Num(north), ns.Num(west), ns.Num(continent)
-		if north and west and continent then return { continent, north, west } end
+		if north and west and continent then return { continent, north, west, map = ns.Num(C_Map.GetBestMapForUnit("player")) } end
 	end
 	local map = ns.Num(C_Map.GetBestMapForUnit("player"))
 	local position = map and C_Map.GetPlayerMapPosition(map, "player")
@@ -76,7 +77,7 @@ function E.PlayerWorld()
 			local ok, continent, world = pcall(C_Map.GetWorldPosFromMapPos, map, CreateVector2D(x, y))
 			if ok and continent and world then
 				local north, west = world:GetXY()
-				return { continent, north, west }
+				return { continent, north, west, map = map }
 			end
 		end
 	end
@@ -317,6 +318,26 @@ function Q.Links(questID)
 	end
 	known.to = known.to or Q.LEADS[questID]
 	return known
+end
+-- Some take a quest only from who brings the item for it, like the librarians: without the book they have nothing to ask.
+-- That item, and whether you have it with you. Nothing when the item comes from the quest giver, or nobody knows from where
+function Q.Carries(quest)
+	if not (quest.qg or quest.qgs) then return nil end
+	for _, item in ns.att.EachID(quest.qs, quest.qss) do
+		local ok, count = pcall(function() return (C_Item and C_Item.GetItemCount or GetItemCount)(item) end)
+		count = ok and ns.Num(count) or 0
+		local known = E.Now.watched[item] or { needs = {} }
+		E.Now.watched[item] = known
+		known.have, known.needs[1] = count, true
+		if count > 0 then return item, true end
+		local kind, from = Q.Dropper(item)
+		local found = kind ~= nil
+		for _, source in ipairs(found and {} or ns.att.SearchForObject("itemID", item, "field", true) or {}) do
+			if source.key ~= "questID" then found = true end
+		end
+		for _, npc in ns.att.EachID(quest.qg, quest.qgs) do if kind == "n" and from == npc then found = false end end
+		return found and item or nil, false
+	end
 end
 -- Whether only an item starts a quest, and ATT's NPC is who takes it when it is done (one, many: what ATT names)
 function Q.OnlyItem(questID, one, many)
@@ -593,11 +614,11 @@ local function Before(quest)
 end
 -- Quests which still have to be done before this one is offered
 function E.Missing(quest)
-	local missing, count = {}, 0
+	local missing, count, done = {}, 0, 0
 	local one, many, need = Before(quest)
 	for _, id in IDs(one, many) do
 		count = count + 1
-		if not Done(id) then
+		if Done(id) then done = done + 1 else
 			local source = FindQuest(id)
 			-- breadcrumbs are optional, and one this character can never take isn't in the way
 			if source and not source.isBreadcrumb and not source.locked and not source.altcollected
@@ -606,7 +627,8 @@ function E.Missing(quest)
 			end
 		end
 	end
-	if count - #missing >= (need or count) then return {} end
+	-- ("any 10 of these": then only what you really did counts, not what isn't in the way)
+	if (need and need > 1 and need < count and done or count - #missing) >= (need or count) then return {} end
 	return missing
 end
 -- The chain up to this quest: first step to take now, ..., the quest itself
@@ -635,6 +657,7 @@ local function LevelNeeded(o)
 	if type(level) == "table" then level = level[1] end
 	return type(level) == "number" and level or 0
 end
+local STANDING_FROM = { -42000, -6000, -3000, 0, 3000, 9000, 21000, 42000 }
 -- Points with a faction, counted from the start of Neutral as ATT does; nil when the game doesn't say
 local function Reputation(id)
 	local current = ns.att.WOWAPI and ns.att.WOWAPI.GetFactionCurrentReputation
@@ -658,6 +681,56 @@ local function ReputationNeeded(o)
 	end
 end
 
+-- ATT does not know it of every vendor (Tylana Clawhoof and her Lavender Kodo). Two more ways to find out what buying takes:
+-- the item itself says so, in red when you are not there yet: "Requires Thunder Bluff - Exalted"
+function E.Now.Holds(list, value, from)
+	for index = from or 1, #list do if list[index] == value then return true end end
+	return false
+end
+E.Now.free = {} -- items that ask for no standing
+function E.Now.AsksStanding(o)
+	local item = ns.Num(o.itemID)
+	item = item and math.floor(item)
+	if not item or E.Now.free[item] then return nil end
+	local pattern = ns.Text(ITEM_REQ_REPUTATION) or "Requires %s - %s"
+	pattern = "^" .. pattern:gsub("%%%d?%$?s", "\1"):gsub("[%^%$%(%)%%%.%[%]%*%+%-%?]", "%%%0"):gsub("\1", "(.+)") .. "$"
+	local ok, tip = pcall(function() return C_TooltipInfo.GetItemByID(item) end)
+	local lines = ok and type(tip) == "table" and tip.lines or {}
+	for _, line in ipairs(lines) do
+		local text, color = ns.Text(line.leftText), line.leftColor
+		local faction = text and text:match(pattern)
+		if faction then
+			local red = type(color) == "table" and (ns.Num(color.r) or 0) > 0.9 and (ns.Num(color.g) or 1) < 0.3 and (ns.Num(color.b) or 1) < 0.3
+			return red and faction or nil
+		end
+	end
+	-- (only the name: the game is still looking it up)
+	if #lines > 2 then E.Now.free[item] = true end
+end
+-- or it belongs with others that ask for one: a vendor's quest for one race lets you choose between mounts of that race, and
+-- other races need the standing that ATT does know of the rest of them
+function E.Now.KinStanding(o)
+	local item, seller = ns.Num(o.itemID), nil
+	local group, depth = o.sourceParent or o.parent, 0
+	while group and not seller and depth < 5 do
+		seller, depth, group = group.key == "npcID" and group.npcID, depth + 1, group.sourceParent or group.parent
+	end
+	if not item or not seller then return nil end
+	for _, quest in ipairs(ns.att.SearchForField("npcID", seller) or {}) do
+		if quest.key == "questID" and quest.sym and type(quest.races) == "table" and not E.Now.Holds(quest.races, ns.att.RaceIndex) then
+			for _, command in ipairs(quest.sym) do
+				if command[1] == "select" and command[2] == "itemID" and E.Now.Holds(command, math.floor(item), 3) then
+					for index = 3, #command do
+						for _, kin in ipairs(ns.att.SearchForField("itemID", command[index]) or {}) do
+							local faction = kin.key ~= "questID" and ReputationNeeded(kin)
+							if faction then return faction end
+						end
+					end
+				end
+			end
+		end
+	end
+end
 ---------------------------------------------------------------------------
 -- Reputations
 ---------------------------------------------------------------------------
@@ -667,7 +740,6 @@ local RIVALS = {
 	[70] = { 349 }, [349] = { 70 }, -- Syndicate and Ravenholdt
 	[87] = { 21, 369, 470, 577 }, [21] = { 87 }, [369] = { 87 }, [470] = { 87 }, [577] = { 87 }, -- Bloodsail and the goblin towns
 }
-local STANDING_FROM = { -42000, -6000, -3000, 0, 3000, 9000, 21000, 42000 }
 local function Read(o, field)
 	local ok, value = pcall(function() return o[field] end)
 	return ok and value or nil
@@ -704,6 +776,27 @@ local function ChosenRival(o)
 	if type(rival) ~= "table" or not rival[2] or rival[1] == o.factionID then return nil end
 	local value = Reputation(rival[1])
 	return value and value >= rival[2] and rival[1] or nil
+end
+-- For /compass debug: what the step asks for, and what the game says you have
+function E.DebugNeeds(stop)
+	local text = {}
+	for _, thing in ipairs(stop and stop.things or {}) do
+		local line, group, depth = thing.key .. " " .. tostring(thing.status) .. " " .. tostring(thing.verb), thing.o, 0
+		while group and depth < 25 do
+			depth = depth + 1
+			local need = group.minReputation
+			if type(need) == "table" then
+				local _, points = pcall(function() return ns.att.WOWAPI.GetFactionCurrentReputation(need[1]) end)
+				local _, at = pcall(function() return ns.att.WOWAPI.GetFactionReaction(need[1]) end)
+				line = line .. (", standing %s: needs %s, points %s, level %s, counted as %s"):format(tostring(need[1]), tostring(need[2]), tostring(ns.Num(points)), tostring(ns.Num(at)), tostring(Reputation(need[1])))
+			end
+			if depth < 5 then line = line .. " < " .. E.Key(group) end
+			group = group.sourceParent or group.parent
+		end
+		text[#text + 1] = line
+		if #text == 5 then break end
+	end
+	return text
 end
 -- What to know before starting on a reputation, and ATT's own advice on how to earn it. Only for the details: not cheap.
 function E.ReputationNote(o)
@@ -1179,6 +1272,13 @@ function E.Now.Price(o)
 	if not worth or worth <= 0 then return nil end
 	return math.floor(worth * ((class == 2 or class == 4) and 5 or 4) * 0.9), true
 end
+-- What a vendor would not sell to you when you had its window open: the game itself says so, so that beats what we worked out.
+-- Until you open that window again, are another level, or a day later: what it takes can be done by then.
+function E.Now.Today() return (ns.Num(UnitLevel("player")) or 0) .. ":" .. math.floor((ns.Num(time()) or 0) / 86400) end
+function E.Now.Refused(o)
+	local item = ns.Num(o.itemID)
+	return item and ns.char.refused and ns.char.refused[math.floor(item)] == E.Now.Today() or false
+end
 -- What you can't pay for at these stops is no step now. Of several things at one vendor the cheapest go first.
 function E.Now.Afford(stops)
 	local money
@@ -1242,6 +1342,10 @@ ns.On("READY", function()
 end)
 -- What you hand over without ever accepting the quest: nobody can take it before you have all of it with you
 E.Now.watched = {} -- { [item] = { have, needs } }
+function E.Now.Need(item, need, count)
+	local name = C_Item and C_Item.GetItemNameByID and ns.Text(C_Item.GetItemNameByID(item))
+	return "You need " .. need .. "x " .. (name or "an item") .. " with you for this. You have " .. count .. "."
+end
 function E.Now.Short(quest)
 	local reason
 	for _, item in ipairs(E.Bring(quest) or {}) do
@@ -1252,8 +1356,7 @@ function E.Now.Short(quest)
 			E.Now.watched[item.id] = known
 			known.have, known.needs[item.need] = count, true
 			if count < item.need and not reason and not E.Now.Opens(quest) then
-				local name = C_Item and C_Item.GetItemNameByID and ns.Text(C_Item.GetItemNameByID(item.id))
-				reason = "You need " .. item.need .. "x " .. (name or "an item") .. " with you for this. You have " .. count .. "."
+				reason = E.Now.Need(item.id, item.need, count)
 			end
 		end
 	end
@@ -1284,7 +1387,8 @@ ns.On("READY", function()
 		end
 	end)
 end)
-function E.QuestStatus(quest)
+-- (ahead: as if what comes before it is done)
+function E.QuestStatus(quest, ahead)
 	local id = quest.questID
 	if OnQuest(id) then return ReadyToTurnIn(id) and "turnin" or "active" end
 	if quest.locked then return "locked", "You made a choice that closed this quest off." end
@@ -1294,7 +1398,7 @@ function E.QuestStatus(quest)
 	if closed then return "closed", closed end
 	local season = E.Now.Season(quest)
 	if season then return "season", season end
-	if #E.Missing(quest) > 0 then return "blocked" end
+	if not ahead and #E.Missing(quest) > 0 then return "blocked" end
 	local lacks = E.Now.Lacks(quest)
 	if lacks then return "item", lacks end
 	local level = LevelNeeded(quest)
@@ -1971,7 +2075,16 @@ PlaceQuest = function(thing, quest, depth, open)
 	end
 	thing.verb = thing.verb or thing.bring and "Bring items to" or "Pick up from"
 	local looted = (quest.qs or quest.qss) and (Q.OnlyItem(id, quest.qg, quest.qgs) or Q.OnlyItem(id, quest.cr, quest.crs))
-	if not looted then
+	local carried, have
+	if not looted and not thing.bring then carried, have = Q.Carries(quest) end
+	if have then thing.bring, thing.verb = { { id = carried, need = 1 } }, "Bring items to"
+	elseif carried then
+		local npc, taker = Q.Giver(quest), {}
+		if npc then UsePlace(taker, "n", npc) end
+		local town = taker.points and E.MapName(taker.points[1][1])
+		thing.taker = (taker.who or "the quest giver") .. (town and " in " .. town or "")
+	end
+	if not looted and (have or not carried) then
 		local npc = Q.Giver(quest)
 		if npc then thing.whoKey, thing.whoKind, thing.whoID, thing.who = "n" .. npc, "n", npc, E.NPCName(npc) end
 		thing.points = CoordPoints(quest.coords)
@@ -1983,7 +2096,7 @@ PlaceQuest = function(thing, quest, depth, open)
 	for _, item in IDs(quest.qs, quest.qss) do
 		thing.verb, thing.startItem = "Starts from an item:", item
 		-- (ATT often keeps who drops it with the quest)
-		if not thing.who and not looted then UseCreatures(thing, quest) end
+		if not thing.who and not looted and not carried then UseCreatures(thing, quest) end
 		if thing.points and thing.who then return end
 		for _, source in ipairs(ns.att.SearchForObject("itemID", item, "field", true) or {}) do
 			-- (the quest itself is listed under its starting item too)
@@ -2018,7 +2131,14 @@ PlaceQuest = function(thing, quest, depth, open)
 		end
 		if thing.points then return end
 	end
-	if thing.startItem then thing.reason = thing.reason or "Starts from an item you have to find first. Nobody has recorded who drops it." end
+	-- (it has to be made or put together first)
+	if carried and thing.status == "ready" then
+		thing.verb, thing.startItem, thing.taker, thing.bring = "Bring items to", nil, nil, { { id = carried, need = 1 } }
+		thing.status, thing.reason = "item", E.Now.Need(carried, 1, 0)
+		thing.who, thing.points = nil, nil
+		local npc = Q.Giver(quest)
+		if npc then UsePlace(thing, "n", npc) end
+	elseif thing.startItem then thing.reason = thing.reason or "Starts from an item you have to find first. Nobody has recorded who drops it." end
 end
 
 -- Ordinary goods: ATT keeps those in one list for the whole game, without who sells them. Questie knows that, and what
@@ -2130,6 +2250,8 @@ local function ReadVendor()
 	local count = GetMerchantNumItems and ns.Num(GetMerchantNumItems())
 	if not npc or not count or count == 0 or not GetMerchantItemID then return end
 	-- (the game can leave out what isn't for your class)
+	local refused = false
+	ns.char.refused = ns.char.refused or {}
 	local has, whole = {}, GetMerchantFilter and ns.Num(GetMerchantFilter()) == (LE_LOOT_FILTER_ALL or 1)
 	for slot = 1, count do
 		local item = ns.Num(GetMerchantItemID(slot))
@@ -2140,6 +2262,14 @@ local function ReadVendor()
 		end)
 		price = ok and ns.Num(price)
 		if item and price and price > 0 then E.Now.prices[item] = price end
+		local known, can = pcall(function()
+			if C_MerchantFrame and C_MerchantFrame.GetItemInfo then return C_MerchantFrame.GetItemInfo(slot).isPurchasable end
+			return (select(6, GetMerchantItemInfo(slot)))
+		end)
+		if item and known and type(can) == "boolean" then
+			local no = not can and E.Now.Today() or nil
+			if ns.char.refused[item] ~= no then ns.char.refused[item], refused = no, true end
+		end
 	end
 	local map = ns.Num(C_Map.GetBestMapForUnit("player"))
 	local spot = map and C_Map.GetPlayerMapPosition(map, "player")
@@ -2155,6 +2285,10 @@ local function ReadVendor()
 				ns.db.sold[npc][item] = has[item] or false
 				changed = true
 			end
+		end
+		if refused and not changed then
+			E.Forget()
+			ns.Changed(0)
 		end
 		if changed then
 			if not SellerPoints(npc) and map and x and y and (x > 0 or y > 0) then ns.db.soldAt[npc] = { map, x * 100, y * 100 } end
@@ -2215,8 +2349,11 @@ function E.Describe(o, seller)
 		if not thing.status then
 			local level = LevelNeeded(o)
 			local faction = ReputationNeeded(o)
+			if not faction and thing.verb == "Buy from" then faction = E.Now.AsksStanding(o) or thing.kind == "special" and E.Now.KinStanding(o) end
 			if (thing.verb == "Buy from" or thing.verb == "Learn from") and faction then
 				thing.status, thing.reason = "rep", "You need a better standing with " .. faction .. "."
+			elseif thing.verb == "Buy from" and E.Now.Refused(o) then
+				thing.status, thing.reason = "rep", "The vendor doesn't sell you this yet. It needs a better standing, or something else first."
 			elseif thing.kind ~= "look" and level > (ns.Num(UnitLevel("player")) or 1) then
 				thing.status, thing.reason = "level", "Come back at level " .. level .. "."
 			elseif (thing.verb == "Learn from" or thing.verb == "Buy from" and thing.kind == "recipe") and E.Now.Skill(o) then
@@ -2237,6 +2374,10 @@ function E.Describe(o, seller)
 		if lacks then
 			local quest = thing.viaQuest or o.key == "questID" and o or nil
 			thing.status, thing.reason = "other", OtherReason(lacks, quest and quest.questID)
+			-- (nothing but a profession this character could still learn)
+			local skill = lacks.skill
+			lacks.skill = nil
+			thing.craft = skill and next(lacks) == nil and skill or nil
 			return thing
 		end
 	end
@@ -2459,9 +2600,25 @@ function E.Scan(place)
 			-- part of the zone, but not of what this character can finish
 			report.other = report.other + 1
 			report.kinds[thing.kind].other = report.kinds[thing.kind].other + 1
+			if thing.craft then
+				report.crafts = report.crafts or {}
+				report.crafts[thing.kind] = (report.crafts[thing.kind] or 0) + 1
+			end
 		end
 	end
 	return report
+end
+-- What the numbers of this character leave out: "Not counted: 3 quests and 257 recipes for professions you don't have"
+function E.NotCounted(report)
+	if E.Goal() == "account" or not report.crafts then return nil end
+	local parts, rest = {}, 0
+	local function Part(count, one, many) if count > 0 then parts[#parts + 1] = count .. " " .. (count == 1 and one or many) end end
+	for kind, count in pairs(report.crafts) do if kind ~= "quest" and kind ~= "recipe" then rest = rest + count end end
+	Part(report.crafts.quest or 0, "quest", "quests")
+	Part(report.crafts.recipe or 0, "recipe", "recipes")
+	Part(rest, #parts > 0 and "other" or "thing", #parts > 0 and "others" or "things")
+	local last = table.remove(parts)
+	return "Not counted: " .. (#parts > 0 and table.concat(parts, ", ") .. " and " or "") .. last .. " for professions you don't have"
 end
 -- Just the counts, for the list of all zones
 function E.Count(place)
@@ -2705,6 +2862,11 @@ end
 -- On the side: a quest whose enemies live all over the zone belongs to no area. You meet them while doing the rest, so
 -- it waits until there is nothing else left to do near them.
 ---------------------------------------------------------------------------
+-- (for a plan over several zones: another zone is one area)
+function Q.Area(place, world)
+	if world.zone and world.zone ~= place.id then return "z" .. world.zone end
+	return E.AreaOf(place, world) or 0
+end
 local ALL_OVER, SPREAD, MANY = 3, 2, 15 -- areas; or areas and enemies to defeat
 local CELL = 150 -- yards: how close something has to be to count as near them
 local fields = {}
@@ -2855,7 +3017,7 @@ local function Elsewhere(report, stop, here)
 end
 function E.Hidden(thing) return ns.char.hidden and ns.char.hidden[thing.key] end
 -- What you can leave out of the steps as a whole. It still counts, and stays in the lists of the window.
-E.GROUPS = { { "rare", "Rares" }, { "pvp", "PvP" }, { "trade", "Waylaid Crates and writs" }, { "dungeon", "Dungeon quests" }, { "vendor", "Appearances from vendors" }, { "recipe", "Recipes from vendors" } }
+E.GROUPS = { { "rare", "Rares" }, { "pvp", "PvP" }, { "trade", "Waylaid Crates and writs" }, { "dungeon", "Dungeon quests" }, { "vendor", "Appearances from vendors" }, { "recipe", "Recipes from vendors" }, { "special", "Mounts/toys/pets from vendors" } }
 local TRADE = -808 -- ATT's header "Trade Logistics" (it has no name of its own there)
 local function GroupOf(thing, place)
 	local pvp = (ns.att.HeaderConstants or {}).PVP
@@ -2878,6 +3040,7 @@ local function LeftOut(thing, place)
 	-- (whatever else it belongs to: what counts is that you would have to pay for it)
 	if out.vendor and thing.kind == "look" and thing.verb == "Buy from" and not thing.viaQuest then return "vendor" end
 	if out.recipe and thing.kind == "recipe" and thing.verb == "Buy from" and not thing.viaQuest then return "recipe" end
+	if out.special and thing.kind == "special" and thing.verb == "Buy from" and not thing.viaQuest then return "special" end
 	if thing.group == nil then thing.group = GroupOf(thing, place) or false end
 	return thing.group and out[thing.group] and thing.group or nil
 end
@@ -2941,7 +3104,7 @@ function E.Stops(report, from)
 	report.leftOut, report.handIns = {}, {}
 	for _, thing in ipairs(report.things) do
 		-- (what to buy for them: see Auction.lua)
-		if (thing.bring and thing.points and (thing.status == "item" or thing.status == "ready") or thing.wants and thing.status == "active") and not thing.leave and ns.db.kinds[thing.kind] ~= false and not E.Hidden(thing) and not LeftOut(thing, report.place) then
+		if (thing.bring and thing.points and (thing.status == "item" or thing.status == "ready" or thing.status == "blocked") or thing.wants and thing.status == "active") and not thing.leave and ns.db.kinds[thing.kind] ~= false and not E.Hidden(thing) and not LeftOut(thing, report.place) then
 			report.handIns[#report.handIns + 1] = thing
 		end
 		local inDungeon = report.place.instance and thing.status == "dungeon"
@@ -3041,8 +3204,13 @@ local function Gap(a, b) return math.sqrt((a[2] - b[2]) ^ 2 + (a[3] - b[3]) ^ 2)
 -- The same on foot: around mountains and walls. For what nobody measured yet, as much longer as the rest is on average, so
 -- it never looks closer than it is
 local walked, detour = nil, 1
+-- Looking past the border of the zone: { board, fly }, what a flight costs in yards of riding. nil: this zone only
+Q.wide = nil
+Q.ROAD = 1.4 -- how much longer than a straight line the way to another zone is
 local function Cost(a, b)
 	local gap = Gap(a, b)
+	-- (to another zone: over the road, or by air when you know the way)
+	if Q.wide and a.zone ~= b.zone then return math.min(gap * Q.ROAD, Q.wide.board + gap * Q.wide.fly) end
 	if not walked or a.cell == b.cell and a.cell then return gap end
 	local row = walked[a.cell or 0]
 	local more = row and row[b.cell or 0]
@@ -3051,12 +3219,16 @@ end
 
 local function PlanNodes(report, stops, from)
 	local nodes, opens = {}, {}
-	-- the places in this zone where it can be done, spread over all there are
+	-- the places in this zone (or in all of them) where it can be done, spread over all there are
 	local function Spots(points)
 		local all = {}
 		for _, point in ipairs(points or {}) do
-			local world = PlaceOf(point[1]) == report.place.id and E.World(point)
-			if world and world[1] == from[1] then all[#all + 1] = world end
+			local zone = PlaceOf(point[1])
+			local world = (Q.wide or zone == report.place.id) and E.World(point)
+			if world and world[1] == from[1] then
+				world.zone = zone
+				all[#all + 1] = world
+			end
 		end
 		if #all <= MAX_SPOTS then return all end
 		local some = {}
@@ -3347,7 +3519,7 @@ local function AreaByArea(report, nodes, from, fixed)
 		-- (where most of it is: one enemy across the line doesn't make it something of that area)
 		local count, most = {}, 0
 		for _, world in ipairs(node.spots) do
-			local area = E.AreaOf(report.place, world) or 0
+			local area = Q.Area(report.place, world)
 			count[area] = (count[area] or 0) + 1
 			most = math.max(most, count[area])
 		end
@@ -3372,7 +3544,7 @@ local function AreaByArea(report, nodes, from, fixed)
 			for _, point in ipairs(node.side) do
 				local world = PlaceOf(point[1]) == report.place.id and E.World(point)
 				if world and world[1] == from[1] then
-					local area = E.AreaOf(report.place, world) or 0
+					local area = Q.Area(report.place, world)
 					node.field[#node.field + 1] = world
 					count[area], total = (count[area] or 0) + 1, total + 1
 				end
@@ -3433,7 +3605,7 @@ local function AreaByArea(report, nodes, from, fixed)
 				if (late[node] or false) == wanted then
 					local copy = { tags = node.tags, stop = node.stop, comes = node.comes, spots = {}, after = {} }
 					for _, world in ipairs(node.field or node.spots) do
-						if #copy.spots < MAX_SPOTS and (E.AreaOf(report.place, world) or 0) == area then copy.spots[#copy.spots + 1] = world end
+						if #copy.spots < MAX_SPOTS and Q.Area(report.place, world) == area then copy.spots[#copy.spots + 1] = world end
 					end
 					copy.spot = copy.spots[1]
 					for _, need in ipairs(node.after) do copy.after[#copy.after + 1] = copyOf[need] end
@@ -3473,7 +3645,7 @@ local function AreaByArea(report, nodes, from, fixed)
 				list[#list + 1] = node
 				for _, center in ipairs(Areas(report.place)) do
 					for _, world in ipairs(center.id == area and node.spots or {}) do
-						if Gap(center.world, world) <= ERRAND then trips[E.AreaOf(report.place, world) or 0] = true end
+						if Gap(center.world, world) <= ERRAND then trips[Q.Area(report.place, world)] = true end
 					end
 				end
 			end
@@ -3522,7 +3694,7 @@ local function AreaByArea(report, nodes, from, fixed)
 	-- where to begin: where we were busy. An area we just emptied and are still in goes first when something opened there
 	-- (across the border you are in none of them)
 	local map = ns.Num(C_Map.GetBestMapForUnit("player"))
-	local at = (not map or PlaceOf(map) == report.place.id) and (E.AreaOf(report.place, from) or 0) or -1
+	local at = (not map or PlaceOf(map) == report.place.id) and Q.Area(report.place, from) or -1
 	-- how much an area calls: something to hand in, a quest you are on, anything else; and how far its closest one is
 	local function Call(area)
 		if not area then return 0, math.huge end
@@ -3569,10 +3741,10 @@ local function AreaByArea(report, nodes, from, fixed)
 			for _, need in ipairs(free and node.after or {}) do free = free and placed[need] end
 			if free then
 				-- (the area it belongs to, which needn't be where its closest spot is)
-				start = E.AreaOf(report.place, node.spot) or 0
+				start = Q.Area(report.place, node.spot)
 				local least
 				for _, world in ipairs(node.field or {}) do
-					local area, distance = E.AreaOf(report.place, world) or 0, Gap(here, world)
+					local area, distance = Q.Area(report.place, world), Gap(here, world)
 					if node.areas[area] and (not least or distance < least) then start, least = area, distance end
 				end
 				if not node.areas[start] then start = next(node.areas) end
@@ -3648,7 +3820,7 @@ local function KeptOrder(report, nodes, from, fixed, home, early, here)
 	-- what is new: while you are in its area, otherwise where it is the smallest detour. What is right here goes first
 	for _, node in ipairs(new) do
 		node.near = false
-		for _, world in ipairs(node.spots) do node.near = node.near or (E.AreaOf(report.place, world) or 0) == home end
+		for _, world in ipairs(node.spots) do node.near = node.near or Q.Area(report.place, world) == home end
 	end
 	table.sort(new, function(a, b) if a.near ~= b.near then return a.near end return a.index < b.index end)
 	while #new > 0 do
@@ -3674,10 +3846,10 @@ local function KeptOrder(report, nodes, from, fixed, home, early, here)
 					local busy = false
 					for index = math.min(low, high), high do
 						local a, b = index == 1 and from or seq[index - 1].spot, seq[index] and seq[index].spot
-						local area = inside and (E.AreaOf(report.place, a) or 0)
+						local area = inside and Q.Area(report.place, a)
 						local any = false
 						for _, world in ipairs(not (inside and now and area ~= now) and node.spots or {}) do
-							if not inside or (E.AreaOf(report.place, world) or 0) == area then
+							if not inside or Q.Area(report.place, world) == area then
 								any = true
 								local extra = Cost(a, world) + (b and Cost(world, b) - Cost(a, b) or 0)
 								if not best or extra < best then best, where, spot = extra, index, world end
@@ -3690,7 +3862,7 @@ local function KeptOrder(report, nodes, from, fixed, home, early, here)
 				if not best then
 					-- (elsewhere: not before what is left to do here)
 					local first = low
-					while seq[first] and first < high and (E.AreaOf(report.place, seq[first].spot) or 0) == home do first = first + 1 end
+					while seq[first] and first < high and Q.Area(report.place, seq[first].spot) == home do first = first + 1 end
 					low = first
 					Try(false)
 				end
@@ -3738,13 +3910,13 @@ local function ShortestOf(report, nodes, from, fixed, quick)
 	-- an area is cleared before you leave it: what can be done here now, but was meant for later, comes forward
 	local early, left, here = nil, {}, {}
 	for index, node in ipairs(kept or {}) do
-		if (E.AreaOf(report.place, node.spot) or 0) ~= told.at then
+		if Q.Area(report.place, node.spot) ~= told.at then
 			for later = index, #kept do left[kept[later].tags] = true end
 			break
 		end
 	end
 	for _, node in ipairs(kept and best or {}) do
-		if (E.AreaOf(report.place, node.spot) or 0) ~= told.at then break end
+		if Q.Area(report.place, node.spot) ~= told.at then break end
 		here[node.tags] = true
 		if left[node.tags] then
 			early = early or {}
@@ -3755,7 +3927,7 @@ local function ShortestOf(report, nodes, from, fixed, quick)
 	if kept and #kept == #nodes and #kept > 0 then
 		local yards, here = 0, from
 		for _, node in ipairs(kept) do yards, here = yards + Cost(here, node.spot), node.spot end
-		local function Begin(seq) return seq[1] and (E.AreaOf(report.place, seq[1].spot) or 0) end
+		local function Begin(seq) return seq[1] and Q.Area(report.place, seq[1].spot) end
 		local strayed = told.at ~= was and told.at ~= Begin(kept) and Begin(best) == told.at
 		if not strayed and least >= yards then
 			best, least = kept, yards
@@ -3782,7 +3954,7 @@ function E.Route(report, stops, from, first)
 	local open, route, rest = {}, {}, {}
 	for _, stop in ipairs(stops) do
 		stop.routed = nil
-		if stop.distance and not stop.away and not ns.session.skipped[stop.key] then open[#open + 1] = stop else rest[#rest + 1] = stop end
+		if stop.distance and (Q.wide or not stop.away) and not ns.session.skipped[stop.key] then open[#open + 1] = stop else rest[#rest + 1] = stop end
 	end
 	-- a quest against the clock goes first, whatever the shortest walk is
 	local hurry = {}
@@ -3801,6 +3973,12 @@ function E.Route(report, stops, from, first)
 		local spots = {}
 		for _, node in ipairs(seq) do spots[#spots + 1] = node.spot end
 		for _, node in ipairs(nodes) do for _, world in ipairs(node.spots) do spots[#spots + 1] = world end end
+		-- (only around here: the way between zones is too long to measure)
+		if Q.wide then
+			local near = {}
+			for _, world in ipairs(spots) do if world.zone == from.zone then near[#near + 1] = world end end
+			spots = near
+		end
 		ns.Path.Learn(spots)
 	end
 	planRank = {}
@@ -4449,6 +4627,38 @@ function errand.Around(stops, start, first, which)
 	for _, stop in ipairs(lost) do seq[#seq + 1] = stop end
 	return seq
 end
+-- From here on the planner looks past the border of the zone, until Q.wide is nil again. (No pcall around the planning: it
+-- pauses in between, and Lua cannot pause inside one. Ordered clears what a broken run left behind.)
+function errand.Widen(from, zone)
+	local speed, flights = Q.Flights(from)
+	Q.wide = flights and { board = 150 + 20 * speed, fly = 0.04 * speed } or { board = math.huge, fly = 0 }
+	return { from[1], from[2], from[3], zone = zone }
+end
+-- What waits outside the zone while there is still something to do in it: in the order it will be done, as far as it is known
+errand.ranks = {}
+function errand.Trip(report, stops, from, here)
+	if #stops == 0 then return stops end
+	local route, had, now = {}, {}, {}
+	local ranks, on, more = planRank, walked, detour
+	planRank, walked, detour = errand.ranks, nil, 1
+	local start = errand.Widen(from, here)
+	local seq = BestWalk(PlanNodes(report, stops, start), start)
+	Q.wide, planRank, walked, detour = nil, ranks, on, more
+	for index, node in ipairs(seq) do
+		for _, tag in ipairs(node.tags) do now[tag] = now[tag] or index end
+		if node.stop and not had[node.stop] then
+			route[#route + 1], had[node.stop], node.stop.routed = node.stop, true, true
+		end
+	end
+	errand.ranks = now
+	for _, stop in ipairs(stops) do
+		if not had[stop] then
+			stop.routed = nil
+			route[#route + 1] = stop
+		end
+	end
+	return route
+end
 -- A finished quest that has nothing to do with the zone of the route is no reason to travel to another zone. It comes along
 -- when you are in the zone where you hand it in, and against the clock. (Picked by hand it stays, of course.)
 function errand.Mine(stops, here)
@@ -4463,29 +4673,39 @@ end
 -- 'here': the zone you are in. What this route has to do in another zone comes after all there is in the zone itself, but
 -- first of all while you are in that other zone: then you don't have to come back for it.
 local function Ordered(report, stops, from, here)
+	Q.wide = nil
 	stops = errand.Mine(stops, here)
 	if not from then return stops end
 	local target = not E.pinned and E.target and E.target.key or nil
-	local route = E.Route(report, stops, from, target)
-	local now, own, later = {}, {}, {}
-	for _, stop in ipairs(route) do
-		if stop.away and not stop.timed and stop.points and not Skipped(stop) then
-			local near = stop.point and PlaceOf(stop.point[1]) == here
-			table.insert(near and now or later, stop)
-			stop.routed = true
-		else own[#own + 1] = stop end
+	-- first everything in the zone itself. Then the rest in one plan, over all zones and with what it opens on the way: you
+	-- don't want to come back for what you could have known
+	local own = false
+	if here == report.place.id then
+		for _, stop in ipairs(stops) do own = own or not stop.away and stop.point and stop.distance and not Skipped(stop) end
 	end
-	now = errand.Around(now, from, target, "now")
-	-- (from where the route through the zone itself ends)
-	local last = from
-	for _, stop in ipairs(own) do if stop.routed and stop.point and not Skipped(stop) then last = E.World(stop.point) or last end end
-	later = errand.Around(later, last, target, "later")
-	route = {}
-	-- (against the clock is against the clock)
-	for _, stop in ipairs(own) do if stop.timed then route[#route + 1] = stop end end
-	for _, stop in ipairs(now) do route[#route + 1] = stop end
-	for _, stop in ipairs(own) do if not stop.timed then route[#route + 1] = stop end end
-	for _, stop in ipairs(later) do route[#route + 1] = stop end
+	local route
+	if own then
+		local mine, others = {}, {}
+		for _, stop in ipairs(stops) do table.insert(stop.away and not stop.timed and others or mine, stop) end
+		route = E.Route(report, mine, from, target)
+		-- (from where the route through the zone itself ends)
+		local last = from
+		for _, stop in ipairs(route) do if stop.routed and stop.point and not Skipped(stop) then last = E.World(stop.point) or last end end
+		for _, stop in ipairs(errand.Trip(report, others, last, here)) do route[#route + 1] = stop end
+	else
+		route = E.Route(report, stops, errand.Widen(from, here), target)
+		Q.wide = nil
+	end
+	-- (on another continent: nothing to plan, but still to do)
+	local list, far = {}, {}
+	for _, stop in ipairs(route) do
+		if stop.away and not stop.routed and stop.points and not Skipped(stop) then
+			stop.routed = true
+			far[#far + 1] = stop
+		else list[#list + 1] = stop end
+	end
+	for _, stop in ipairs(errand.Around(far, from, target, "far")) do list[#list + 1] = stop end
+	route = list
 	Number(route)
 	return route
 end
@@ -4852,7 +5072,7 @@ function E.HereLines(stop, all)
 			elseif not title:find(good.name:lower(), 1, true) then names[#names + 1] = good.name end
 		end
 		if only then names, bring = bring, {} end
-		local label = only and "Hand over" or turnins == #stop.things and "Hand in" or turnins > 0 and "Hand in and pick up" or lead.startItem and "Starts" or lead.fetch and "Needed for"
+		local label = only and "Hand over" or turnins == #stop.things and "Hand in" or turnins > 0 and "Hand in and pick up" or lead.taker and "Needed for" or lead.startItem and "Starts" or lead.fetch and "Needed for"
 			or (lead.kind == "quest" or lead.viaQuest) and "Pick up" or lead.verb == "Buy from" and "Buy" or lead.verb == "Learn from" and "Learn"
 			or lead.verb == "Open" and "Can hold" or lead.verb == "Defeat" and (lead.rare and "Rare, can drop" or "Can drop") or nil
 		if #names > 0 then
@@ -5223,7 +5443,10 @@ function E.Lines(stop, brief)
 		if lead.who then Say(E.Source(lead) .. ".") end
 		label = "Starts the quest"
 		if not lead.whoID then Say("Nobody has recorded what has it. Look around this spot.") end
-		if #names == 0 then Say("Use it to start the quest.") end
+		if lead.taker then
+			label = "Needed for"
+			Say(lead.taker, "Take it to: ")
+		elseif #names == 0 then Say("Use it to start the quest.") end
 	elseif lead.fetch then
 		label = "Needed for"
 		local have = Q.Fetched(stop)
@@ -5252,7 +5475,7 @@ function E.Lines(stop, brief)
 	if lead.rare and lead.verb == "Defeat" then Say("Rare, so it may not be there right now.") end
 	if lead.instance and not (stop.place and stop.place.instance) then Say("Inside " .. (E.Name(lead.instance)) .. ".") end
 	-- one quest to pick up: what it is going to ask
-	local task = quest and quests == 1 and lead.status ~= "active" and lead.status ~= "turnin" and ns.Text(Q.Task(quest.questID))
+	local task = quest and quests == 1 and not lead.taker and lead.status ~= "active" and lead.status ~= "turnin" and ns.Text(Q.Task(quest.questID))
 	-- (not "then": the route goes on with what is close by, and comes to this in its turn)
 	if task and task ~= "" and (brief or ns.db.task) then Say(Clip(task), "The quest: ") end
 	if quest and quests == 1 and lead.status == "ready" and not lead.fetch then
@@ -5405,6 +5628,12 @@ local function FlightMasters()
 		if master.o.saved then known[#known + 1] = { zone = PlaceOf(master.point[1]), world = master.world, flight = true, id = master.o.flightpathID, name = (E.Name(master.o)), point = master.point } end
 	end
 	return known
+end
+-- How fast you are, and whether you know enough flights on this continent to go by air
+function Q.Flights(from)
+	local count = 0
+	for _, master in ipairs(ns.db.travel and FlightMasters() or {}) do if master.world[1] == from[1] then count = count + 1 end end
+	return Speed(), count > 1
 end
 -- The quickest way from one place in the world to a point: a list of rides, or nil when it's best to just walk there.
 -- Every ride has kind, from and to; from.world is where to board.

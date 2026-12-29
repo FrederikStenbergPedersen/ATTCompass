@@ -263,7 +263,8 @@ local function MakeSign()
 	M.sign = sign
 end
 function M.ShowFlight()
-	local ride = ns.db.travel and ns.db.flightMap and ns.Arrow and ns.Arrow.ride
+	-- (with the arrow hidden there is none here either)
+	local ride = ns.db.arrow and ns.db.travel and ns.db.flightMap and ns.Arrow and ns.Arrow.ride
 	local id = ride and ride.kind == "flight" and ride.to.id
 	local pin, map = nil, nil
 	if id then
