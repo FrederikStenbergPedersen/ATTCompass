@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.19.2
+
+- When Compass tells you to fly somewhere, the map of the flight master shows where: the arrow points at the place to click.
+- When what a quest needs is still inside something it gave you, like the Warsong Reports in the Bundle of Reports, the step says to open that first. It is also next to the arrow, one click to open it.
+- A step where you hand something over names the item and not the quest.
+
 ## 0.19.1
 
 - In another zone than the one of your route, like Feralas on a flight to a Barrens step, or Orgrimmar, only what you can get on the spot comes along: recipes, appearances to buy, flight paths, and handing over what you already have with you. That goes for the whole camp or village you stopped at. New quests there wait until you do that zone. Before, all of its quests close by were added to your steps.

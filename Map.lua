@@ -219,6 +219,90 @@ ns.On("UPDATED", function() M.Update() end)
 ns.On("RARES", function() M.Update() end)
 
 ---------------------------------------------------------------------------
+-- The map of a flight master: the arrow points at the place to fly to. There are two of these maps, an older and a newer
+---------------------------------------------------------------------------
+-- The point of that place on the map that is open, and the map. nil when it isn't there or can't be reached from here
+function M.FlightPin(id)
+	local new = _G.FlightMapFrame
+	if new and new:IsShown() and new.EnumeratePinsByTemplate then
+		for pin in new:EnumeratePinsByTemplate("FlightMap_FlightPointPinTemplate") do
+			local node = pin.taxiNodeData
+			if node and node.nodeID == id then return node.state == 1 and pin:IsShown() and pin or nil, new end
+		end
+		return nil
+	end
+	local old = _G.TaxiFrame
+	if old and old:IsShown() and C_TaxiMap and C_TaxiMap.GetAllTaxiNodes and GetTaxiMapID then
+		for _, node in ipairs(C_TaxiMap.GetAllTaxiNodes(GetTaxiMapID()) or {}) do
+			if node.nodeID == id then
+				local pin = TaxiNodeGetType(node.slotIndex) == "REACHABLE" and _G["TaxiButton" .. node.slotIndex]
+				return pin and pin:IsShown() and pin or nil, old
+			end
+		end
+	end
+end
+local sign
+local function MakeSign()
+	sign = CreateFrame("Frame", nil, UIParent)
+	sign:SetSize(240, 66)
+	sign:EnableMouse(false)
+	sign.arrow = sign:CreateTexture(nil, "OVERLAY")
+	sign.arrow:SetTexture("Interface\\AddOns\\ATTCompass\\arrow.tga")
+	sign.arrow:SetSize(40, 40)
+	sign.text = T.WorldText(sign, "GameFontNormalLarge", nil, "CENTER")
+	sign.text:SetWidth(240)
+	sign.time, sign.look = 0, 0
+	sign:SetScript("OnUpdate", function(self, elapsed)
+		self.time, self.look = self.time + elapsed, self.look + elapsed
+		-- (the map can draw its points anew)
+		if self.look > 0.3 then return M.ShowFlight() end
+		local up = math.abs(math.sin(self.time * 3)) * 8
+		self.arrow:ClearAllPoints()
+		if self.below then self.arrow:SetPoint("TOP", 0, -up) else self.arrow:SetPoint("BOTTOM", 0, up) end
+	end)
+	M.sign = sign
+end
+function M.ShowFlight()
+	local ride = ns.db.travel and ns.Arrow and ns.Arrow.ride
+	local id = ride and ride.kind == "flight" and ride.to.id
+	local pin, map = nil, nil
+	if id then
+		local ok, one, two = pcall(M.FlightPin, id)
+		if ok then pin, map = one, two end
+	end
+	if not pin then
+		if sign then sign:Hide() end
+		return
+	end
+	if not sign then MakeSign() end
+	sign.look = 0
+	sign:SetParent(map)
+	sign:SetFrameStrata("DIALOG")
+	-- above the place, or below it when there is no room up there
+	local top, edge = pin:GetTop(), map:GetTop()
+	local room = top and edge and (edge * map:GetEffectiveScale() - top * pin:GetEffectiveScale()) / sign:GetEffectiveScale() or 100
+	sign.below = room < 100
+	sign:ClearAllPoints()
+	sign.text:ClearAllPoints()
+	if sign.below then
+		sign:SetPoint("TOP", pin, "BOTTOM", 0, -2)
+		sign.text:SetPoint("TOP", 0, -50)
+	else
+		sign:SetPoint("BOTTOM", pin, "TOP", 0, 2)
+		sign.text:SetPoint("BOTTOM", 0, 50)
+	end
+	sign.arrow:SetRotation(sign.below and 0 or math.pi)
+	sign.text:SetText("Fly here: " .. (ride.to.name:match("^[^,]+") or ride.to.name))
+	sign:Show()
+end
+ns.On("READY", function()
+	local eyes = CreateFrame("Frame")
+	pcall(eyes.RegisterEvent, eyes, "TAXIMAP_OPENED")
+	-- (a moment later: the map still has to draw its points)
+	eyes:SetScript("OnEvent", function() for _, wait in ipairs({ 0, 0.2, 0.6 }) do C_Timer.After(wait, M.ShowFlight) end end)
+end)
+
+---------------------------------------------------------------------------
 -- Minimap button. MinimapButtonButton collects it too: either through LibDBIcon or by its name
 ---------------------------------------------------------------------------
 local ICON = "Interface\\Icons\\INV_Misc_Spyglass_03"

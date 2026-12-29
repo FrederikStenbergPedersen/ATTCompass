@@ -1251,7 +1251,8 @@ function E.Now.Short(quest)
 			local known = E.Now.watched[item.id] or { needs = {} }
 			E.Now.watched[item.id] = known
 			known.have, known.needs[item.need] = count, true
-			if count < item.need and not reason then
+			-- (what lies around somewhere you find on the way there: an Evoroot grows close to who wants it)
+			if count < item.need and not reason and not (item.given and Q.Dropper(item.id)) and not E.Now.Opens(quest) then
 				local name = C_Item and C_Item.GetItemNameByID and ns.Text(C_Item.GetItemNameByID(item.id))
 				reason = "You need " .. item.need .. "x " .. (name or "an item") .. " with you for this. You have " .. count .. "."
 			end
@@ -1543,9 +1544,49 @@ function E.Bring(quest)
 	end
 	Add(quest.cost)
 	for _, child in ipairs(quest.g or {}) do if child.key == "objectiveID" then Add(child.cost) end end
+	-- (one that no longer costs you anything of your own: an item another quest gave you for it)
+	if #items == 0 and (seen or Q.OnTheSpot(id)) then
+		for _, item in ipairs(type(quest.qis) == "table" and quest.qis or { quest.qi }) do
+			if ns.Num(item) then items[#items + 1] = { id = item, need = 1, given = true } end
+		end
+	end
 	if seen then return items end
 	if #items == 0 or not Q.OnTheSpot(id) then return nil end
 	return items
+end
+-- What a quest needs can still be inside something it gave you, like the Warsong Reports in the Bundle of Reports. That
+-- something, when you have it with you: { id, icon, name }. The game knows what can be opened.
+function E.Now.Opens(quest)
+	local depth = 0
+	while quest and depth < 5 do
+		depth = depth + 1
+		for _, item in ipairs(quest.key == "questID" and (type(quest.qis) == "table" and quest.qis or { quest.qi }) or {}) do
+			local ok, found = pcall(function()
+				if (ns.Num((C_Item and C_Item.GetItemCount or GetItemCount)(item)) or 0) == 0 then return nil end
+				for bag = 0, 4 do
+					for slot = 1, C_Container.GetContainerNumSlots(bag) do
+						local info = C_Container.GetContainerItemInfo(bag, slot)
+						if info and ns.Num(info.itemID) == item and info.hasLoot then return { id = item, icon = info.iconFileID } end
+					end
+				end
+			end)
+			if ok and found then
+				found.name = C_Item and C_Item.GetItemNameByID and ns.Text(C_Item.GetItemNameByID(item)) or "what the quest gave you"
+				return found
+			end
+		end
+		quest = quest.parent
+	end
+end
+-- What to open before this step can be done, or nil
+function E.OpenFirst(thing)
+	local quest = thing.viaQuest or thing.o.key == "questID" and thing.o
+	if not quest then return nil end
+	if thing.status == "active" then return E.Now.Opens(quest) end
+	for _, item in ipairs(thing.status == "ready" and thing.bring or {}) do
+		local ok, count = pcall(function() return (C_Item and C_Item.GetItemCount or GetItemCount)(item.id) end)
+		if ok and (ns.Num(count) or 0) < item.need then return E.Now.Opens(quest) end
+	end
 end
 -- "Wool Cloth 12/60": what is in your bags of it
 function E.BringText(items)
@@ -4734,6 +4775,8 @@ function E.HereLines(stop, all)
 			lines[#lines + 1] = { label = "Hand over: ", text = table.concat(bring, ", ", 1, count) .. (#bring > count and " and " .. (#bring - count) .. " more" or "") }
 		end
 	end
+	local open = E.OpenFirst(lead)
+	if open then table.insert(lines, 1, { label = "Open first: ", text = open.name .. ", in your bags" }) end
 	if not all and #lines > HERE_LINES + 1 then
 		local left = #lines - HERE_LINES
 		for i = #lines, HERE_LINES + 1, -1 do lines[i] = nil end
@@ -4751,6 +4794,8 @@ end
 E.LogIndex = LogIndex
 -- The item the game lets you use for a quest of this step: id, picture, charges and the quest
 function E.QuestItem(stop)
+	local open = E.OpenFirst(stop.lead)
+	if open and open.icon then return { id = open.id, icon = open.icon } end
 	if not GetQuestLogSpecialItemInfo then return nil end
 	for _, thing in ipairs({ stop.lead, unpack(stop.things) }) do
 		local quest = thing.viaQuest or thing.kind == "quest" and thing.o
@@ -5060,6 +5105,8 @@ function E.Lines(stop, brief)
 	local left = E.Clock(stop)
 	if left then Say(left, "Time left: ") end
 	if lead.helps then Say((E.Name(lead.helps)), "Needed for: ") end
+	local open = E.OpenFirst(lead)
+	if open then Say(open.name .. ", in your bags", "Open first: ") end
 	if lead.choice then
 		Say(lead.note)
 		return lines
@@ -5248,7 +5295,7 @@ local function FlightMasters()
 	local known = {}
 	for _, master in ipairs(masters) do
 		-- "saved" is this character: another one's flight paths are no use
-		if master.o.saved then known[#known + 1] = { zone = PlaceOf(master.point[1]), world = master.world, flight = true, name = (E.Name(master.o)), point = master.point } end
+		if master.o.saved then known[#known + 1] = { zone = PlaceOf(master.point[1]), world = master.world, flight = true, id = master.o.flightpathID, name = (E.Name(master.o)), point = master.point } end
 	end
 	return known
 end
