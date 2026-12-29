@@ -297,6 +297,7 @@ end
 function A.PlaceItem()
 	if InCombatLockdown() then itemLate = true return end
 	itemLate = false
+	if A.PlaceWho then A.PlaceWho() end
 	local stop = hud:IsShown() and not A.dragging and (A.hearth or ns.db.questItem) and E.target
 	local what = stop and (A.hearth and { id = E.HEARTHSTONE, icon = "Interface\\Icons\\INV_Misc_Rune_01" } or E.QuestItem(stop))
 	local x, top = hud:GetCenter(), hud:GetTop()
@@ -361,7 +362,11 @@ end
 -- word, color, the game's sign for it (and the older texture when this client doesn't have that), grey
 local GOSSIP = "Interface\\GossipFrame\\"
 local TASK = {
+	shop = { "Buy at", C.blue, nil, "Interface\\Minimap\\Tracking\\Auctioneer" },
+	mail = { "Collect from", C.blue, nil, "Interface\\Minimap\\Tracking\\Mailbox" },
+	bank = { "Take from", C.blue, nil, "Interface\\Minimap\\Tracking\\Banker" },
 	quest = { "New quest", C.accent, "QuestNormal", GOSSIP .. "AvailableQuestIcon" },
+	choose = { "Talk to", C.accent, nil, GOSSIP .. "GossipGossipIcon" },
 	failed = { "Failed", C.red, "QuestTurnin", GOSSIP .. "ActiveQuestIcon", true },
 	active = { "In progress", C.dim, "QuestTurnin", GOSSIP .. "ActiveQuestIcon", true },
 	turnin = { "Turn in", C.green, "QuestTurnin", GOSSIP .. "ActiveQuestIcon" },
@@ -587,6 +592,90 @@ local function Mark(index)
 	end)
 	return mark
 end
+-- Who the arrow points to: a click on their picture, or the key, targets them and marks them, so you can follow them while
+-- they walk around. The mark is the skull for what you can attack and the star for the rest.
+-- (not in a fight: it would take away what you are fighting)
+local MARK = "\n/tm 0\n/tm [harm,nodead] 8; [nodead] 1"
+local function Someone()
+	local stop = ns.db.arrow and E.target
+	local id = stop and not stop.seen and E.Creature(stop)
+	local name = id and E.NPCName(id)
+	name = name and name:gsub("[%c;%[%]]", "") or ""
+	if name ~= "" then return stop, name end
+end
+local function TargetExists()
+	local ok, there = pcall(UnitExists, "target")
+	if not ok or issecretvalue and issecretvalue(there) then return nil end
+	return there and true or false
+end
+local function Say(text)
+	if UIErrorsFrame and UIErrorsFrame.AddMessage then UIErrorsFrame:AddMessage(text, 1, 0.82, 0) else ns.Print(text) end
+end
+local function Asked(name)
+	if InCombatLockdown() then
+		local _, now = Someone()
+		return Say("You can target " .. (now or name) .. " after the fight") end
+	-- (the game needs a moment. Nobody there: the click took your old target away and found nobody)
+	C_Timer.After(0.3, function()
+		if TargetExists() == false then Say(name .. " is too far away to target. Try again when you are closer") end
+	end)
+end
+local who
+local function MakeWho()
+	who = MakeMark()
+	who:SetFrameStrata("MEDIUM")
+	who:SetFrameLevel(50)
+	who:SetSize(80, 80)
+	who:RegisterForDrag("LeftButton")
+	who:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+		GameTooltip:SetText(self.name or "", 1, 1, 1)
+		local bound = GetBindingKey and ns.Text(GetBindingKey("CLICK ATTCompassRareKey:LeftButton"))
+		GameTooltip:AddLine("Click to target and mark them" .. (bound and ", or press " .. bound or ""), 1, 0.82, 0, true)
+		if not bound then GameTooltip:AddLine("You can also set a key for this: Key Bindings, ATT Compass", 0.43, 0.46, 0.52, true) end
+		GameTooltip:AddLine("Right-click for more, drag to move", 0.43, 0.46, 0.52, true)
+		GameTooltip:Show()
+	end)
+	who:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	who:SetScript("OnDragStart", function(self)
+		self.drags, A.dragging = true, true
+		hud:GetScript("OnDragStart")(hud)
+	end)
+	local function Drop(self)
+		if not self.drags then return end
+		self.drags, A.dragging = nil, false
+		hud:GetScript("OnDragStop")(hud)
+		C_Timer.After(0, A.PlaceItem)
+	end
+	who:SetScript("OnDragStop", Drop)
+	who:SetScript("OnHide", Drop)
+	who:SetScript("PostClick", function(self, button, down)
+		if down then return end
+		GameTooltip:Hide()
+		if button == "RightButton" then A.Menu()
+		elseif button == "LeftButton" then
+			if self.stop and self.stop.seen then Clicked(self.stop) else Asked(self.name) end
+		end
+	end)
+	A.who = who
+end
+function A.PlaceWho()
+	if InCombatLockdown() or A.dragging then return end
+	local stop, name = Someone()
+	local rare = ns.db.arrow and E.target and E.target.seen and E.target
+	local macro = name and "/stopmacro [combat]\n/cleartarget\n/targetexact " .. name .. MARK or rare and ns.Rares.Macro(rare)
+	local x, top = hud:GetCenter(), hud:GetTop()
+	if macro and x and top and hud:IsShown() and hud.model and hud.model:IsShown() then
+		if not who then MakeWho() end
+		who.stop, who.name = stop or rare, name or rare.mob
+		who:SetAttribute("macrotext1", macro)
+		-- (the same scale and parent as the arrow, so the same numbers)
+		who:SetScale(ns.db.arrowScale)
+		who:ClearAllPoints()
+		who:SetPoint("CENTER", UIParent, "BOTTOMLEFT", x - 76, top - 28)
+		who:Show()
+	elseif who then who:Hide() end
+end
 function A.PlaceRares()
 	if InCombatLockdown() or not list or A.dragging then return end
 	local count = 0
@@ -613,13 +702,28 @@ function A.PlaceRares()
 	-- the key does the same for the first one, whether the panel is there or not
 	local first
 	for _, rare in ipairs(ns.Rares.Seen()) do if not first or E.IsTarget(rare) then first = rare end end
-	if not key and first then
+	-- and otherwise, or when the rare is out of reach, for who the arrow points to
+	local _, name = Someone()
+	local macro = first and ns.Rares.Macro(first)
+	if macro and name then
+		macro = "/cleartarget\n/targetexact " .. macro:match("/targetexact ([^\n]+)") .. "\n/targetexact [noexists,nocombat] " .. name .. MARK
+	elseif name then macro = "/stopmacro [combat]\n/cleartarget\n/targetexact " .. name .. MARK end
+	if not key and macro then
 		key = MakeMark("ATTCompassRareKey")
-		key:SetScript("PostClick", function(self, _, down) if not down then Clicked(self.stop) end end)
+		key:SetScript("PostClick", function(self, _, down)
+			if down then return end
+			if not self.name then return Clicked(self.stop) end
+			if not self.stop then return Asked(self.name) end
+			local rare, called = self.stop, self.name
+			C_Timer.After(0.3, function()
+				if ns.Rares.IsTargeted(rare) then Clicked(rare)
+				elseif not InCombatLockdown() and TargetExists() == false then Say(called .. " is too far away to target. Try again when you are closer") end
+			end)
+		end)
 	end
 	if key then
-		key.stop = first
-		key:SetAttribute("macrotext1", first and ns.Rares.Macro(first) or "")
+		key.stop, key.name = first, name
+		key:SetAttribute("macrotext1", macro or "")
 	end
 end
 local fight = CreateFrame("Frame")
@@ -632,6 +736,12 @@ fight:SetScript("OnEvent", function(_, event)
 			if mark:IsShown() then mark.box:UnlockHighlight() end
 			mark:Hide()
 		end
+		-- (and back right after it)
+		if who then
+			who:GetScript("OnHide")(who)
+			who:Hide()
+		end
+		itemLate = true
 	else A.PlaceRares() end
 end)
 function A.PaintBoxes()
@@ -700,6 +810,8 @@ local function Menu(owner, stop, fromList)
 		if stop then
 			if not E.IsTarget(stop) then root:CreateButton("Go here now", function() E.SetTarget(stop) end) end
 			root:CreateButton("Skip this step", function() E.Skip(stop) end)
+			-- (when Compass did not notice it)
+			if stop.shop == "shop" then root:CreateButton("I've bought this", function() ns.Auction.Paid(stop) end) end
 			local offer = ns.Auction.Offer(stop)
 			if #offer == 1 then root:CreateButton("I'll buy this one", function() ns.Auction.Buy(offer[1]) end)
 			elseif #offer > 1 then

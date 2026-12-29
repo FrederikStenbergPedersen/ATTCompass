@@ -6,7 +6,7 @@ ns.db, ns.char = {}, {}
 ns.session = { skipped = {} } -- "not right now", forgotten on reload
 BINDING_NAME_ATTCOMPASS_TOGGLE = "Open or close the window"
 BINDING_NAME_ATTCOMPASS_SKIP = "Skip to the next step"
-_G["BINDING_NAME_CLICK ATTCompassRareKey:LeftButton"] = "Target the rare that is near and mark it"
+_G["BINDING_NAME_CLICK ATTCompassRareKey:LeftButton"] = "Target who the arrow points to, or a rare that is near"
 
 function ns.Print(text) print("|cffffc83dATT Compass|r " .. text) end
 
@@ -205,6 +205,9 @@ events:SetScript("OnEvent", function(_, event, arg)
 		ns.db.again, ns.db.mapLine, ns.char.own, ns.char.onlyNew = nil, nil, nil, nil -- (choices of test versions)
 		ns.char.hidden = ns.char.hidden or {}
 		ns.char.buying = ns.char.buying or {} -- { [itemID] = { id, name, need, place } }, see Auction.lua
+		ns.char.chose = ns.char.chose or {} -- { [NPC] = spell }: what you told them you want to be, false when it didn't take. See Q.CHOICES
+		ns.char.mailed = ns.char.mailed or {} -- { [itemID] = { count, base } }: bought and not taken out of the mailbox yet
+		ns.db.usedAt = ns.db.usedAt or {} -- { Auctioneer = { [map] = { map, x, y } } }, and Banker and Mailbox: where you used one
 		ns.char.leftOut = ns.char.leftOut or {} -- { [group] = true }, see E.GROUPS
 		ns.char.side, ns.db.lookAhead = nil, nil -- (from test versions)
 		if ns.char.tour then ns.char.tour.done = nil end
@@ -212,6 +215,7 @@ events:SetScript("OnEvent", function(_, event, arg)
 		ns.db.sides = ns.db.sides or {} -- [NPC] = "Alliance" or "Horde", as seen in the game
 		ns.db.onSpot = ns.db.onSpot or {} -- [quest] = whether you hand something over without accepting it, as seen in the game
 		ns.db.sold = ns.db.sold or {} -- [NPC] = { [item] = whether it is for sale there }, where that differs from what Questie says
+		ns.db.metAt = ns.db.metAt or {} -- [NPC] = { map, x, y }: where you met it, when everybody else had it wrong
 		ns.db.soldAt = ns.db.soldAt or {} -- [NPC] = { map, x, y }, when nobody else knows where it is
 		local ok, hooked = pcall(HookATT)
 		if not ok then ns.Fail("att", tostring(hooked))
@@ -243,7 +247,7 @@ end
 local OPTIONS = {
 	{ "head", "Arrow" },
 	{ "arrow", "Show the arrow", "The arrow on your screen that leads you to the next step." },
-	{ "model", "Show who to look for", "A picture of the creature or person next to the arrow.", "arrow" },
+	{ "model", "Show who to look for", "A picture of the creature or person next to the arrow. Click it to target and mark them.", "arrow" },
 	{ "questItem", "Show the item a quest needs", "Next to the arrow, one click to use it. The game doesn't let addons change such a button in combat, so it follows when the fight is over.", "arrow" },
 	{ "travel", "Lead to flights, boats and zeppelins", "When a step is far away, the arrow first leads you to the quickest ride. Off: always straight to the step.", "arrow" },
 	{ "hearth", "Use your Hearthstone", "When it is ready and saves you a long walk, the arrow says so and your Hearthstone lies next to it, one click to use it. Rather walk? Right-click the arrow.", "travel" },
@@ -258,7 +262,7 @@ local OPTIONS = {
 	{ "task", "Say what a quest will ask of you", "For a quest you are about to take: also shows what it is about. Needs Questie.", "arrowText" },
 	{ "hints", "Show hints from ALL THE THINGS", "For your step: what ATT adds about how to find or do something, when it has a hint.", "arrowText" },
 	{ "bagLooks", "Remind me of looks in my bags", "Something dropped, but you don't have its look yet: a line below the steps says so, and at a vendor there is a button to sell it for its look. Off: what you carry still doesn't come back as a step." },
-	{ "auction", "Say what the auction house has", "For your step: when other players can sell you the item too. Right-click it and choose \"I'll buy this one\", and it goes away until you have it. At the auction house there is a list of what your zone still needs. Compass never buys anything." },
+	{ "auction", "Use the auction house", "What a step wants you to hand over is a step of its own first: buy it at the auction house, when you are in a city that has one. For other steps: says when other players can sell you the item too. Right-click it and choose \"I'll buy this one\", and it goes away until you have it. At the auction house there is a list of what your zone still needs. Compass never buys anything." },
 	{ "head", "Maps" },
 	{ "mapPins", "Show steps on the world map", "Every step of \"What's next\". Click one to be guided there." },
 	{ "routeLine", "Draw the route on the world map", "A gold line from step to step. Only while you follow a route: start one with \"Guide me through this zone\" in the window.", "mapPins" },

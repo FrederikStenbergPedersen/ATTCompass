@@ -1,5 +1,6 @@
--- What you could also buy at the auction house: everything you still need that players can trade. Your step says so, and at
--- the auction house there is a list for the zone you are doing. Compass only looks it up: buying is always up to you.
+-- What a step wants you to hand over is bought first, taken out of the mailbox, and only then handed in: steps of their own.
+-- For the rest your step says that you could also buy it: everything you still need that players can trade. At the auction
+-- house there is a list for the zone you are doing. Compass only looks it up: buying is always up to you.
 -- Say you will buy something, and its step goes away until you have it.
 local _, ns = ...
 local E = ns.Engine
@@ -23,10 +24,143 @@ local function Tradable(id, o)
 	return FREE[bind or 0] or false
 end
 
+A.Tradable = Tradable
 local function InBags(id)
 	local ok, count = pcall(function() return (C_Item and C_Item.GetItemCount or GetItemCount)(id) end)
 	return ok and ns.Num(count) or 0
 end
+---------------------------------------------------------------------------
+-- Buy it, take it out of the mailbox or the bank: the steps before handing something over
+---------------------------------------------------------------------------
+A.WHAT = { shop = "Buy at", mail = "Collect from", bank = "Take from" }
+A.WHERE = { shop = "the auction house", mail = "the mailbox", bank = "your bank" }
+A.ICON = { shop = "Interface\\Minimap\\Tracking\\Auctioneer", mail = "Interface\\Minimap\\Tracking\\Mailbox", bank = "Interface\\Minimap\\Tracking\\Banker" }
+local FOLK = { shop = "Auctioneer", mail = "Mailbox", bank = "Banker" }
+-- (these have one, also when nobody knows the spot)
+local CITIES = { [1453] = true, [1454] = true, [1455] = true, [1456] = true, [1457] = true, [1458] = true }
+function A.City(map) return CITIES[map] or false end
+local forStep = {} -- { [item] = { id, count, need, place } }: what the step at the auction house is for
+local counted = {} -- the items any of these steps is about
+function A.Counts(id) return counted[id] or false end
+function A.Named(item) return (item.count > 1 and item.count .. "x " or "") .. (item.name or Info(item.id) or "an item") end
+
+local function Total(id)
+	local ok, count = pcall(function() return (C_Item and C_Item.GetItemCount or GetItemCount)(id, true) end)
+	return math.max(ok and ns.Num(count) or 0, InBags(id))
+end
+-- How much of it is still in the mailbox
+local function Mailed(id)
+	local mail = ns.char.mailed and ns.char.mailed[id]
+	return mail and math.max(0, mail.count - math.max(0, Total(id) - mail.base)) or 0
+end
+local function Mail(id, count)
+	ns.char.mailed[id] = count > 0 and { count = count, base = Total(id) } or nil
+	ns.Changed(0.5)
+	ns.Fire("AUCTION")
+end
+function A.Paid(stop) for _, item in ipairs(stop.items) do Mail(item.id, Mailed(item.id) + item.count) end end
+
+-- The steps in this place for the hand-ins of these zones
+function A.Steps(reports, place, me)
+	local needs, order, whom, seen = {}, {}, {}, {}
+	forStep, counted = {}, {}
+	for _, report in ipairs(reports) do
+		for _, thing in ipairs(report.handIns or {}) do
+			local quest = thing.viaQuest or thing.o
+			local one = seen[quest.questID]
+			if A.Rewarded(thing) then one = false -- (another reward of it can still be wanted)
+			elseif one == nil then
+				-- (that zone was looked at a while ago)
+				local status = E.QuestStatus(quest)
+				if ns.att.IsQuestFlaggedCompleted(quest.questID) then status = "done" end
+				one = (status == "item" or status == "ready" or status == "active" and thing.wants) and not E.Hidden(thing) and { things = {}, items = {}, place = report.place, who = status == "active" and (E.Name(quest)) or thing.who } or false
+				-- all of it has to be possible, or the rest is no use
+				for _, item in ipairs(one and (thing.wants or thing.bring) or {}) do
+					if one and Total(item.id) + Mailed(item.id) < item.need and not (ns.db.auction and Tradable(item.id, ns.att.SearchForObject("itemID", item.id, "field"))) then one = false end
+				end
+				seen[quest.questID] = one
+				for _, item in ipairs(one and (thing.wants or thing.bring) or {}) do
+					local need = needs[item.id]
+					if not need then
+						need = { id = item.id, need = 0, users = {}, place = report.place }
+						needs[item.id], order[#order + 1] = need, need
+					end
+					need.need = need.need + item.need
+					need.users[#need.users + 1] = one
+				end
+			end
+			if one and not E.Collected(thing.o) then one.things[#one.things + 1] = thing end
+		end
+	end
+	local lists = { mail = {}, bank = {}, shop = {} }
+	for _, need in ipairs(order) do
+		local bags, id = InBags(need.id), need.id
+		-- (looks again when you get some)
+		E.Now.watched[id] = E.Now.watched[id] or { have = bags, needs = {} }
+		local left = need.need - bags
+		local function Take(kind, there)
+			local count = math.min(left, there)
+			if count <= 0 then return end
+			left = left - count
+			counted[id] = true
+			table.insert(lists[kind], { id = id, count = count, need = need.need, name = (Info(id)), users = need.users, place = need.place })
+		end
+		Take("mail", Mailed(id))
+		Take("bank", Total(id) - bags)
+		Take("shop", math.huge)
+	end
+	local stops = {}
+	local function Step(kind, items, key)
+		local points = #items > 0 and ns.Engine.Questie.Folk(FOLK[kind], place) or {}
+		if #items == 0 or #points == 0 and not (kind ~= "bank" and CITIES[place.map]) then return end
+		local ids, names, things, had = {}, {}, {}, {}
+		for index, item in ipairs(items) do
+			ids[index] = item.id
+			for _, user in ipairs(item.users) do
+				if not had[user] then
+					had[user] = true
+					local name = user.who or "a quest giver"
+					if not had[name] then names[#names + 1] = name end
+					had[name] = true
+					for _, thing in ipairs(user.things) do things[#things + 1] = thing end
+				end
+			end
+		end
+		if #things == 0 then return end
+		table.sort(ids)
+		local near = E.Nearest(points, me) or points[1]
+		local npc = near and near.who
+		local who = npc and E.NPCName(npc) or nil
+		key = key or "shop:" .. kind .. ":" .. table.concat(ids, ",")
+		points = #points > 0 and points or nil
+		stops[#stops + 1] = {
+			key = key, shop = kind, items = items, whom = names, things = things, unlocks = 0, who = who, place = place, points = points, away = false,
+			lead = { key = key, kind = "shop", shop = kind, o = things[1].o, status = "ready", verb = A.WHAT[kind], who = who, whoKind = npc and "n" or nil, whoID = npc, points = points },
+		}
+	end
+	for _, kind in ipairs({ "mail", "bank", "shop" }) do
+		-- what you skipped stays skipped, also when something else is needed as well later
+		local skipped, open = {}, {}
+		for key in pairs(ns.session.skipped) do
+			local list = type(key) == "string" and key:match("^shop:" .. kind .. ":(.+)$")
+			local items = {}
+			for id in (list or ""):gmatch("%d+") do
+				for _, item in ipairs(lists[kind]) do
+					if item.id == tonumber(id) and not skipped[item.id] then
+						skipped[item.id] = true
+						items[#items + 1] = item
+					end
+				end
+			end
+			Step(kind, items, key)
+		end
+		for _, item in ipairs(lists[kind]) do if not skipped[item.id] then open[#open + 1] = item end end
+		Step(kind, open)
+		if kind == "shop" then for _, item in ipairs(open) do forStep[item.id] = item end end
+	end
+	return stops
+end
+
 -- Calls Add(item id, how many you still miss, o, how many in all) for everything of this Thing that can be bought instead
 local function Parts(thing, Add)
 	local quest = thing.viaQuest or thing.kind == "quest" and thing.o or nil
@@ -73,8 +207,14 @@ local function Missing(thing)
 	return items
 end
 function A.IsBought(id) return ns.char.buying ~= nil and ns.char.buying[id] ~= nil end
+-- The reward of a quest you can do over and over, already in your bags or bank: doing it again gives you nothing new
+function A.Rewarded(thing)
+	local quest = thing.viaQuest
+	return quest and quest.repeatable and thing.status ~= "active" and thing.status ~= "turnin" and ns.Bags.Has(thing.o) or false
+end
 -- Whether a Thing is no step now: you have it with you, or you said you will buy it
 function A.Away(thing)
+	if A.Rewarded(thing) then return true end
 	local o = thing.o
 	if not thing.viaQuest then
 		if ns.Bags.Has(o) then return true end
@@ -131,6 +271,11 @@ end
 -- What has arrived in your bags needs no reminder any more
 local function Arrived()
 	local some = false
+	-- (out of the mailbox: what you use up later doesn't go back in)
+	for id, mail in pairs(ns.char.mailed) do
+		local left = Mailed(id)
+		ns.char.mailed[id] = left > 0 and { count = left, base = Total(id) } or nil
+	end
 	for id, item in pairs(ns.char.buying or {}) do
 		if InBags(id) >= item.need then
 			ns.char.buying[id] = nil
@@ -196,6 +341,12 @@ function A.List()
 	-- (looked up for the next time, one at a time)
 	local place = wanted[1] and not ns.JobRunning("open") and E.PlaceForMap(wanted[1].map)
 	if place then E.Open(place) end
+	-- what your step here is for
+	for id, item in pairs(forStep) do
+		for index = #items, 1, -1 do if items[index].id == id then table.remove(items, index) end end
+		seen[id] = true
+		items[#items + 1] = { id = id, name = A.Named({ id = id, count = 1 }), count = item.count, need = item.need, place = item.place, thing = item.users[1].things[1], step = true }
+	end
 	-- what you said you'll buy is always there, also from another zone
 	for id, item in pairs(ns.char.buying or {}) do
 		local count = item.need - InBags(id)
@@ -204,7 +355,7 @@ function A.List()
 			items[#items + 1] = { id = id, name = item.name, count = count, need = item.need, place = item.place }
 		end
 	end
-	for _, item in ipairs(items) do item.first = first[item.id] or false end
+	for _, item in ipairs(items) do item.first = item.step or first[item.id] or false end
 	table.sort(items, function(a, b)
 		if a.first ~= b.first then return a.first end
 		if a.name ~= b.name then return a.name < b.name end
@@ -315,6 +466,93 @@ ns.On("AUCTION", function()
 	Paint()
 	if ns.Arrow and ns.Arrow.PaintBoxes then ns.Arrow.PaintBoxes() end
 end)
+---------------------------------------------------------------------------
+-- What was bought goes to the mailbox
+---------------------------------------------------------------------------
+-- (only what a step is about: the rest is yours)
+local function Bought(id, count) if id and counted[id] then Mail(id, Mailed(id) + (count or 1)) end end
+local paying, bids, shownKey, openedAt = nil, {}, nil, nil
+local function Hook()
+	local house = C_AuctionHouse
+	if not (house and hooksecurefunc) or A.hooked then return end
+	A.hooked = true
+	if house.ConfirmCommoditiesPurchase then pcall(hooksecurefunc, house, "ConfirmCommoditiesPurchase", function(id, count) paying = { ns.Num(id), ns.Num(count) } end) end
+	if house.PlaceBid then
+		pcall(hooksecurefunc, house, "PlaceBid", function(auction)
+			local ok, info = pcall(function() return house.GetAuctionInfoByID and house.GetAuctionInfoByID(auction) end)
+			local key = ok and type(info) == "table" and info.itemKey or shownKey
+			if ns.Num(auction) and key then bids[auction] = { ns.Num(key.itemID), ok and type(info) == "table" and ns.Num(info.quantity) or 1 } end
+		end)
+	end
+end
+-- What is really in there, once it is open
+local function ReadMail()
+	if not openedAt then return end
+	-- (the game needs a moment to fill it: an empty one is no news yet)
+	if GetTime() - openedAt < 2 then ns.Debounce("mailbox", 1, ReadMail) return end
+	local ok, found, all = pcall(function()
+		local sums, shown, total = {}, GetInboxNumItems()
+		for mail = 1, shown do
+			-- (somebody wants money for it: that is not yours yet)
+			local due = select(6, GetInboxHeaderInfo(mail))
+			for slot = 1, (ns.Num(due) or 0) == 0 and (ATTACHMENTS_MAX_RECEIVE or 16) or 0 do
+				local _, id, _, count = GetInboxItem(mail, slot)
+				id = ns.Num(id)
+				if id then sums[id] = (sums[id] or 0) + (ns.Num(count) or 1) end
+			end
+		end
+		return sums, not total or shown >= total
+	end)
+	if not ok then return end
+	local ids = {}
+	for id in pairs(counted) do ids[id] = true end
+	for id in pairs(ns.char.mailed) do ids[id] = true end
+	for id in pairs(ids) do
+		local count = found[id] or 0
+		if count ~= Mailed(id) and (all or count > 0) then Mail(id, count) end
+	end
+end
+-- Where you used one, for who has no Questie
+local function Remember(kind)
+	pcall(function()
+		local map = C_Map.GetBestMapForUnit("player")
+		local x, y = C_Map.GetPlayerMapPosition(map, "player"):GetXY()
+		x, y = ns.Num(x), ns.Num(y)
+		if ns.Num(map) and x and y then
+			ns.db.usedAt[kind] = ns.db.usedAt[kind] or {}
+			ns.db.usedAt[kind][map] = { map, x * 100, y * 100 }
+		end
+	end)
+end
+ns.On("READY", function()
+	local eyes = CreateFrame("Frame")
+	for _, event in ipairs({ "COMMODITY_PURCHASE_SUCCEEDED", "COMMODITY_PURCHASE_FAILED", "AUCTION_HOUSE_PURCHASE_COMPLETED", "ITEM_SEARCH_RESULTS_UPDATED", "AUCTION_HOUSE_SHOW", "MAIL_SHOW", "MAIL_CLOSED", "MAIL_INBOX_UPDATE", "BANKFRAME_OPENED" }) do
+		pcall(eyes.RegisterEvent, eyes, event)
+	end
+	eyes:SetScript("OnEvent", function(_, event, what)
+		if event == "COMMODITY_PURCHASE_SUCCEEDED" then
+			if paying then Bought(paying[1], paying[2]) end
+			paying = nil
+		elseif event == "COMMODITY_PURCHASE_FAILED" then paying = nil
+		elseif event == "AUCTION_HOUSE_PURCHASE_COMPLETED" then
+			local bid = ns.Num(what) and bids[what]
+			if bid then
+				bids[what] = nil
+				Bought(bid[1], bid[2])
+			end
+		elseif event == "ITEM_SEARCH_RESULTS_UPDATED" then shownKey = type(what) == "table" and what or nil
+		elseif event == "AUCTION_HOUSE_SHOW" then
+			Hook()
+			Remember("Auctioneer")
+		elseif event == "BANKFRAME_OPENED" then Remember("Banker")
+		elseif event == "MAIL_SHOW" then
+			openedAt = GetTime()
+			Remember("Mailbox")
+			ns.Debounce("mailbox", 2, ReadMail)
+		elseif event == "MAIL_CLOSED" then openedAt = nil
+		elseif event == "MAIL_INBOX_UPDATE" then ns.Debounce("mailbox", 0.5, ReadMail) end
+	end)
+end)
 ns.On("READY", function()
 	local eyes = CreateFrame("Frame")
 	for _, event in ipairs({ "AUCTION_HOUSE_SHOW", "BAG_UPDATE_DELAYED", "GET_ITEM_INFO_RECEIVED" }) do pcall(eyes.RegisterEvent, eyes, event) end
@@ -324,6 +562,7 @@ ns.On("READY", function()
 		-- (only now the game knows whether what your step is about can be traded)
 		if event == "GET_ITEM_INFO_RECEIVED" and A.waiting then ns.Debounce("auctionline", 0.5, function()
 			A.waiting = false
+			ns.Changed(0.5)
 			if ns.Arrow and ns.Arrow.PaintBoxes then ns.Arrow.PaintBoxes() end
 		end) end
 	end)

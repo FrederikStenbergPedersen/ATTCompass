@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.18.0
+
+- Running out of gold? You can now leave out "Appearances from vendors", in the same menu as rares and PvP. Recipes and other things vendors sell stay, and the numbers don't change.
+- Quests for something you put together from parts, like Samophlange Manual, now lead you to the parts. The step says in the game's own words how to put them together, and of each part whether you have it or who does. Before, they said nobody had recorded where it is.
+- The same for other quest items ALL THE THINGS or Questie know the source of.
+- When you are in another zone than your steps are of, what you can do right where you are now comes first, before you leave again. The boxes and the order of your steps say the same. A zone you ride through without stopping doesn't hold you up.
+- Hard to find somebody who walks around? Click their picture next to the arrow to target them and put a mark above their head: a star, or a skull for enemies. The key for rares does the same now (Key Bindings, ATT Compass); a rare that is near goes first.
+- The arrow only says you have found somebody when you are close to them, not when you target them from far away.
+- Something to hand over, like 200 Thorium Shells for Bounty Hunter Kolark, now goes in the right order: buy it at the auction house, collect it from the mailbox, then hand it in. The buy step is there when you are in a city with an auction house, also for the zone you came from. That zone stays on the list when you collect something and after a reload. Skip it and its hand-in stays away too. What is in your bank gets its own step.
+- Quests for things people make, like The Old Ways, say which profession makes them and no longer lead you back to the quest giver. You can buy them the same way.
+- A few dozen NPCs, most of them in Orgrimmar (Zendo'jian, Lumak, Shoma), were in the wrong place. And when you talk to somebody who is not where Compass thought, it remembers the right place.
+- Quests that need a higher profession skill, like You Too Good (Fishing 225) or the weaponsmith and armorsmith quests in Orgrimmar, wait until you have it. The same for what a trainer can't teach you yet.
+- Quests that only send you to somebody far away, like Camp Mojache, no longer show up next to who gave them. They wait until you are done where you are, so what you can hand in here goes first.
+- A quest that somebody in each city gives, like Camp Mojache, names the one in the city the arrow leads to.
+- In a city, the step to collect from the mailbox is there even when nobody knows where a mailbox is.
+- To become an armorsmith or weaponsmith you first tell Krathok Moltenfist (Horde) or Myolor Sunderfury (Alliance) which one. That is a step of its own now, and after it you are only sent to the one who has the quest you chose. If they don't offer it, you are sent back to choose once more.
+- A reward from a repeatable quest that is in your bags or bank, like Kolark's Thorium Headed Arrows, no longer makes Compass send you to do that quest again. The line below your steps says how you get its look.
+
 ## 0.17.0
 
 - When a step leads you to another zone, your steps stay with the zone you came from. Before, arriving in Orgrimmar for a step of the Barrens turned everything into steps for Orgrimmar, and the step you came for was gone. Afterwards you go on with the zone you were doing.

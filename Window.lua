@@ -253,6 +253,7 @@ end
 
 -- A picture for a Thing: the item's own icon, and the game's "!" and "?" for quests
 local function Icon(texture, thing)
+	if thing.shop then return T.Art(texture, nil, ns.Auction.ICON[thing.shop]) end
 	local quest = thing.kind == "quest" or thing.viaQuest and thing.status == "turnin"
 	if quest and (thing.status == "turnin" or thing.bring) then T.Art(texture, "QuestTurnin", "Interface\\GossipFrame\\ActiveQuestIcon")
 	elseif quest then T.Art(texture, "QuestNormal", "Interface\\GossipFrame\\AvailableQuestIcon")
@@ -550,7 +551,7 @@ local function PaintDetail()
 		if stop then
 			title = E.Instruction(stop)
 			points, who = stop.points, stop.who
-			listHead = #stop.things == 1 and "What you get" or ("What you get (" .. #stop.things .. ")")
+			listHead = stop.shop and "What it is for" or #stop.things == 1 and "What you get" or ("What you get (" .. #stop.things .. ")")
 			for _, other in ipairs(stop.things) do lines[#lines + 1] = { thing = other, text = (E.Name(other.o)) } end
 			local said = { HELP[thing.status] }
 			for _, line in ipairs(E.Lines(stop, true)) do said[#said + 1] = (line.label or "") .. line.text end

@@ -13,14 +13,15 @@ This is an independent addon. It is not made by the ATT team.
 - **An arrow that leads you there:** which way, how far, and a picture and the name of who to look for. With Shortest Path Forever it follows the way on foot, around mountains, water and walls. Next to it is the item a quest needs, one click to use it.
 - **Your steps on screen:** how far the zone is, and every step in order to scroll through. The order stays as shown unless another way is shorter, and where your quests get handed in later is already in it, in grey. Each has its own color and sign for what to do (turn in, kill a rare, buy, explore) and the icons of what you get.
 - **Looks in your bags:** what dropped is no longer a step, and Compass reminds you to equip it or sell it to a vendor for its look. At a vendor one button does that, after you have seen the list.
-- **Errands in other zones:** when a step leads you to another zone, your steps stay with the zone you came from. One click on the line below them switches to the zone you are in.
-- **Auction house:** right-click a step and choose "I'll buy this one", and it goes away until you have it. Your step says when players can sell you the item, and at the auction house you get a list of what your zone still needs. Compass only searches, you do the buying.
+- **Find who you are looking for:** click the picture next to the arrow, or press a key, to target them and put a mark above their head once they are in range.
+- **Errands in other zones:** when a step leads you to another zone, your steps stay with the zone you came from, and what is close by there comes first, so you don't have to come back for it. One click on the line below them switches to the zone you are in.
+- **Auction house:** what you have to hand over is a step of its own first: buy it when you are in a city with an auction house, collect it from the mailbox, then hand it in. For anything else that can be traded, right-click a step and choose "I'll buy this one", and it goes away until you have it. Your step says when players can sell you the item, and at the auction house you get a list of what your zone still needs. Compass only searches, you do the buying.
 - **What you can do right now:** in boxes above the steps: your step in full, and what else there is to do around it, with what is still missing and who has it. They stay put while you run around there.
-- **Guide me through this zone:** one area at a time: everything there, handed in, then on to the next. A quest with enemies all over the zone waits until you are done near them. A quest with a timer goes before everything else.
+- **Guide me through this zone:** one area at a time: everything there, handed in, then on to the next. A quest with enemies all over the zone waits until you are done near them. A quest with a timer goes before everything else. It waits with quests that need a higher level, more profession skill or another quest first, and when you have to choose something before you get one (armorsmith or weaponsmith), that comes first.
 - **Travel help:** when a step is far away, the arrow first leads you to the quickest flight, boat or zeppelin, or says when to use your Hearthstone.
 - **Your goal:** finish everything on this character, or everything on your account. The arrow, the route, the lists and the bars follow it. For your account it also shows which of your characters can do what is left.
 - **The whole game:** lists of everything here, in all zones and dungeons, with what is done and what is still missing, and a search through all of it.
-- **Your way:** skip or hide any step and bring it back later, leave out rares, PvP, Waylaid Crates or dungeon quests as a whole (rares you leave out are still pointed out when you are close to one you need, and a click targets and marks them), see your steps on the world map, and choose in the options what is on your screen.
+- **Your way:** skip or hide any step and bring it back later, leave out rares, PvP, Waylaid Crates, dungeon quests or appearances from vendors as a whole (rares you leave out are still pointed out when you are close to one you need, and a click targets and marks them), see your steps on the world map, and choose in the options what is on your screen.
 
 ## Even better with
 
@@ -47,7 +48,7 @@ A welcome window shows you once what they add and whether you have them. You fin
 | `/compass reset` | Bring back hidden steps and reset the positions on screen |
 | `/compass debug` | Show details for a bug report |
 
-All options are in the game under Options > AddOns > ATT Compass, or behind the cogwheel in the window. There is also a minimap button, and three key bindings under "ATT Compass".
+All options are in the game under Options > AddOns > ATT Compass, or behind the cogwheel in the window. There is also a minimap button, and three key bindings under "ATT Compass": open the window, skip a step, and target who the arrow points to.
 
 ## Installing by hand
 
