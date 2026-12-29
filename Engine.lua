@@ -1251,8 +1251,7 @@ function E.Now.Short(quest)
 			local known = E.Now.watched[item.id] or { needs = {} }
 			E.Now.watched[item.id] = known
 			known.have, known.needs[item.need] = count, true
-			-- (what lies around somewhere you find on the way there: an Evoroot grows close to who wants it)
-			if count < item.need and not reason and not (item.given and Q.Dropper(item.id)) and not E.Now.Opens(quest) then
+			if count < item.need and not reason and not E.Now.Opens(quest) then
 				local name = C_Item and C_Item.GetItemNameByID and ns.Text(C_Item.GetItemNameByID(item.id))
 				reason = "You need " .. item.need .. "x " .. (name or "an item") .. " with you for this. You have " .. count .. "."
 			end
@@ -1457,6 +1456,76 @@ function Q.Loot(quest, finished)
 	end
 	return best, #names > 1 and names or nil
 end
+-- What you hand over and don't have yet, when it can be got in the zone of the quest itself: first to where it is. Returns
+-- the place, and what: { id, need }. What you can buy is another step (see Auction.lua), unless it just lies around.
+-- (what lies around and neither ATT nor Questie knows the spots of: { [object] = points })
+Q.SPOTS = {
+	-- Bloodpetal Sprout: all over Un'Goro Crater, these are some of them
+	[164958] = {
+		{ 1449, 48, 14.1 }, { 1449, 51.8, 15.4 }, { 1449, 48.4, 17.8 }, { 1449, 38.3, 19.4 }, { 1449, 44, 20.4 }, { 1449, 33.8, 23.3 }, { 1449, 37.1, 25 },
+		{ 1449, 45.4, 26.2 }, { 1449, 37.9, 27.7 }, { 1449, 34.5, 30.7 }, { 1449, 30, 31.4 }, { 1449, 51, 31.4 }, { 1449, 49.2, 33.4 }, { 1449, 41.5, 35.1 },
+		{ 1449, 26.4, 37.4 }, { 1449, 47.4, 39.4 }, { 1449, 33.8, 39.1 }, { 1449, 29.3, 42.5 }, { 1449, 44.7, 42.4 }, { 1449, 33.7, 45.2 }, { 1449, 27.7, 46 },
+		{ 1449, 24.8, 49.4 }, { 1449, 41.4, 50.4 }, { 1449, 31.1, 52.7 }, { 1449, 25.9, 55.4 }, { 1449, 43.2, 58.5 }, { 1449, 32.8, 60.9 }, { 1449, 37.5, 65.2 },
+		{ 1449, 42.9, 66.1 }, { 1449, 27.8, 67.2 }, { 1449, 34.1, 68.3 }, { 1449, 47.4, 69.4 }, { 1449, 41.8, 73.8 }, { 1449, 35.9, 78.8 }, { 1449, 41.5, 80.4 },
+	},
+}
+function Q.Fetch(quest, bring)
+	local giver, maps, npc = { points = CoordPoints(quest.coords) }, {}, Q.Giver(quest)
+	if not giver.points and npc then UsePlace(giver, "n", npc) end
+	if not giver.points then UseProviders(giver, quest) end
+	for _, point in ipairs(giver.points or {}) do maps[point[1]] = true end
+	local function Here(place)
+		local points = {}
+		for _, point in ipairs(place and place.points or {}) do if maps[point[1]] then points[#points + 1] = point end end
+		if #points == 0 then return nil end
+		place.points = points
+		return place
+	end
+	local db, best, what = QuestieModule("QuestieDB"), nil, nil
+	local function Ask(item, field)
+		local ok, ids = pcall(function() return db.QueryItemSingle(item, field) end)
+		return ok and type(ids) == "table" and ids or {}
+	end
+	for _, item in ipairs(bring) do
+		local ok, count = pcall(function() return (C_Item and C_Item.GetItemCount or GetItemCount)(item.id) end)
+		if ok and (ns.Num(count) or 0) < item.need then
+			local place
+			-- (what everybody sells and many creatures carry, like cloth, is something to buy)
+			local free = ns.Auction.Tradable and ns.Auction.Tradable(item.id) == false
+			local lies = Ask(item.id, "objectDrops")
+			local known, _, _, _, _, _, class = pcall(function() return (C_Item and C_Item.GetItemInfoInstant or GetItemInfoInstant)(item.id) end)
+			local goods = known and ns.Num(class) == 7 -- (the game's own "Trade Goods")
+			for _, id in ipairs((free or not goods and not Ask(item.id, "npcDrops")[1]) and lies or {}) do
+				local one = { points = Q.SPOTS[id] }
+				UsePlace(one, "o", id)
+				place = place or Here(one)
+			end
+			-- (never to a creature for what lies around, and never to a vendor)
+			if not place and not lies[1] then
+				local sold = Ask(item.id, "vendors")[1] ~= nil or not free
+				for _, source in ipairs(ns.att.SearchForObject("itemID", item.id, "field", true) or {}) do sold = sold or source.key ~= "questID" and source.cost ~= nil end
+				place = not sold and Here((Q.Loot({ g = { { key = "objectiveID", objectiveID = 1, cost = { { "i", item.id, item.need } } } } }, {}))) or nil
+			end
+			-- (all of it has to be possible, or the rest is no use)
+			if not place then return nil end
+			if not best then best, what = place, { id = item.id, need = item.need } end
+		end
+	end
+	return best, what
+end
+-- "3 of 15" of what you are getting, for all quests of this step together
+function Q.Fetched(stop)
+	local id, need, had = stop.lead.fetch.id, 0, {}
+	for _, thing in ipairs(stop.things) do
+		local quest = thing.viaQuest or thing.o
+		if thing.fetch and thing.fetch.id == id and not had[quest.questID] then
+			had[quest.questID] = true
+			need = need + thing.fetch.need
+		end
+	end
+	local ok, count = pcall(function() return (C_Item and C_Item.GetItemCount or GetItemCount)(id) end)
+	return need > 1 and (ok and ns.Num(count) or 0) .. " of " .. need or nil
+end
 -- The profession that makes an item, by ATT: nil when nobody does
 local makers = {}
 function Q.Maker(id)
@@ -1547,7 +1616,7 @@ function E.Bring(quest)
 	-- (one that no longer costs you anything of your own: an item another quest gave you for it)
 	if #items == 0 and (seen or Q.OnTheSpot(id)) then
 		for _, item in ipairs(type(quest.qis) == "table" and quest.qis or { quest.qi }) do
-			if ns.Num(item) then items[#items + 1] = { id = item, need = 1, given = true } end
+			if ns.Num(item) then items[#items + 1] = { id = item, need = 1 } end
 		end
 	end
 	if seen then return items end
@@ -1891,6 +1960,15 @@ PlaceQuest = function(thing, quest, depth, open)
 	end
 	if thing.status == "ready" and Q.Choose(thing, quest) then return end
 	thing.bring = E.Bring(quest)
+	if thing.bring and thing.status == "item" and not E.Now.Lacks(quest) and not Q.Unchosen(quest) then
+		local place, what = Q.Fetch(quest, thing.bring)
+		if place then
+			thing.bring, thing.status, thing.reason, thing.fetch, thing.verb = nil, "ready", nil, what, "Find"
+			thing.points, thing.who, thing.several, thing.whoKind, thing.whoID = place.points, place.who, place.several, place.whoKind, place.whoID
+			thing.whoKey = "fetch:" .. what.id
+			return
+		end
+	end
 	thing.verb = thing.verb or thing.bring and "Bring items to" or "Pick up from"
 	local looted = (quest.qs or quest.qss) and (Q.OnlyItem(id, quest.qg, quest.qgs) or Q.OnlyItem(id, quest.cr, quest.crs))
 	if not looted then
@@ -4371,9 +4449,21 @@ function errand.Around(stops, start, first, which)
 	for _, stop in ipairs(lost) do seq[#seq + 1] = stop end
 	return seq
 end
+-- A finished quest that has nothing to do with the zone of the route is no reason to travel to another zone. It comes along
+-- when you are in the zone where you hand it in, and against the clock. (Picked by hand it stays, of course.)
+function errand.Mine(stops, here)
+	local mine = {}
+	for _, stop in ipairs(stops) do
+		local other = stop.away and not stop.timed and not (E.pinned and E.target and E.target.key == stop.key)
+		for _, thing in ipairs(stop.things) do other = other and thing.elsewhere end
+		if not other or stop.point and PlaceOf(stop.point[1]) == here then mine[#mine + 1] = stop end
+	end
+	return mine
+end
 -- 'here': the zone you are in. What this route has to do in another zone comes after all there is in the zone itself, but
 -- first of all while you are in that other zone: then you don't have to come back for it.
 local function Ordered(report, stops, from, here)
+	stops = errand.Mine(stops, here)
 	if not from then return stops end
 	local target = not E.pinned and E.target and E.target.key or nil
 	local route = E.Route(report, stops, from, target)
@@ -4762,7 +4852,7 @@ function E.HereLines(stop, all)
 			elseif not title:find(good.name:lower(), 1, true) then names[#names + 1] = good.name end
 		end
 		if only then names, bring = bring, {} end
-		local label = only and "Hand over" or turnins == #stop.things and "Hand in" or turnins > 0 and "Hand in and pick up" or lead.startItem and "Starts"
+		local label = only and "Hand over" or turnins == #stop.things and "Hand in" or turnins > 0 and "Hand in and pick up" or lead.startItem and "Starts" or lead.fetch and "Needed for"
 			or (lead.kind == "quest" or lead.viaQuest) and "Pick up" or lead.verb == "Buy from" and "Buy" or lead.verb == "Learn from" and "Learn"
 			or lead.verb == "Open" and "Can hold" or lead.verb == "Defeat" and (lead.rare and "Rare, can drop" or "Can drop") or nil
 		if #names > 0 then
@@ -4775,6 +4865,8 @@ function E.HereLines(stop, all)
 			lines[#lines + 1] = { label = "Hand over: ", text = table.concat(bring, ", ", 1, count) .. (#bring > count and " and " .. (#bring - count) .. " more" or "") }
 		end
 	end
+	local have = lead.fetch and Q.Fetched(stop)
+	if have then table.insert(lines, 1, { label = "You have: ", text = have }) end
 	local open = E.OpenFirst(lead)
 	if open then table.insert(lines, 1, { label = "Open first: ", text = open.name .. ", in your bags" }) end
 	if not all and #lines > HERE_LINES + 1 then
@@ -4930,6 +5022,11 @@ function E.Instruction(stop)
 	if lead.failed then return "Take " .. (E.Name(lead.viaQuest or lead.o)) .. " again" end
 	if lead.status == "active" then return "Finish " .. (E.Name(lead.viaQuest or lead.o)) end
 	if lead.instance then return "Defeat " .. (who or "enemies") end
+	if lead.fetch then
+		local name = C_Item and C_Item.GetItemNameByID and ns.Text(C_Item.GetItemNameByID(lead.fetch.id))
+		if not name then E.waiting = true end
+		return "Find " .. (name or "what the quest needs")
+	end
 	if lead.startItem then
 		local name = C_Item and C_Item.GetItemNameByID and ns.Text(C_Item.GetItemNameByID(lead.startItem))
 		return "Find " .. (name or "the item that starts the quest")
@@ -4957,6 +5054,11 @@ function E.Task(stop)
 	if lead.failed then return "failed", (E.Name(lead.viaQuest or lead.o)) end
 	if lead.status == "active" then return "active", (E.Name(lead.viaQuest or lead.o)) end
 	if lead.instance then return "kill", who or "enemies" end
+	if lead.fetch then
+		local name = C_Item and C_Item.GetItemNameByID and ns.Text(C_Item.GetItemNameByID(lead.fetch.id))
+		if not name then E.waiting = true end
+		return "find", name or "what the quest needs"
+	end
 	if lead.startItem then
 		local name = C_Item and C_Item.GetItemNameByID and ns.Text(C_Item.GetItemNameByID(lead.startItem))
 		return "find", name or "the item that starts the quest"
@@ -5122,6 +5224,11 @@ function E.Lines(stop, brief)
 		label = "Starts the quest"
 		if not lead.whoID then Say("Nobody has recorded what has it. Look around this spot.") end
 		if #names == 0 then Say("Use it to start the quest.") end
+	elseif lead.fetch then
+		label = "Needed for"
+		local have = Q.Fetched(stop)
+		if have then Say(have, "You have: ") end
+		if lead.who and not title:find((lead.who:lower():gsub("s$", "")), 1, true) then Say(lead.who .. more, lead.whoKind == "o" and "From: " or "Dropped by: ") end
 	elseif only then label = "Hand over"
 	elseif quest then label = "Pick up"
 	elseif lead.verb == "Buy from" then label = "Buy"
@@ -5148,7 +5255,7 @@ function E.Lines(stop, brief)
 	local task = quest and quests == 1 and lead.status ~= "active" and lead.status ~= "turnin" and ns.Text(Q.Task(quest.questID))
 	-- (not "then": the route goes on with what is close by, and comes to this in its turn)
 	if task and task ~= "" and (brief or ns.db.task) then Say(Clip(task), "The quest: ") end
-	if quest and quests == 1 and lead.status == "ready" then
+	if quest and quests == 1 and lead.status == "ready" and not lead.fetch then
 		if lead.doneIn == nil then
 			local read, zone = pcall(DoneElsewhere, quest, stop.place or E.here and E.here.place)
 			lead.doneIn = read and zone or false

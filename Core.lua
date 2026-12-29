@@ -106,7 +106,7 @@ end
 -- Start-up and events
 ---------------------------------------------------------------------------
 local DEFAULTS = {
-	arrow = true, model = true, arrowText = true, task = true, hints = true, travel = true, hearth = true, path = true, questItem = true, nearby = true, arrowScale = 1, listScale = 1, listRows = 6, listFolded = false,
+	arrow = true, model = true, arrowText = true, task = true, hints = true, travel = true, flightMap = true, hearth = true, path = true, questItem = true, nearby = true, arrowScale = 1, listScale = 1, listRows = 6, listFolded = false,
 	progress = true, bagLooks = true, auction = true, rareSound = true, rareMessage = true, mapPins = true, routeLine = false, minimap = { hide = false }, sayDone = true, scale = 1,
 	kinds = { quest = true, explore = true, flight = true, look = true, recipe = true, special = true, reputation = true, achievement = true, title = true, other = true },
 }
@@ -250,6 +250,7 @@ local OPTIONS = {
 	{ "model", "Show who to look for", "A picture of the creature or person next to the arrow. Click it to target and mark them.", "arrow" },
 	{ "questItem", "Show the item a quest needs", "Next to the arrow, one click to use it. The game doesn't let addons change such a button in combat, so it follows when the fight is over.", "arrow" },
 	{ "travel", "Lead to flights, boats and zeppelins", "When a step is far away, the arrow first leads you to the quickest ride. Off: always straight to the step.", "arrow" },
+	{ "flightMap", "Show where to fly on the flight map", "At a flight master, an arrow points at the place to click. Off: only the text says where to fly.", "travel" },
 	{ "hearth", "Use your Hearthstone", "When it is ready and saves you a long walk, the arrow says so and your Hearthstone lies next to it, one click to use it. Rather walk? Right-click the arrow.", "travel" },
 	{ "path", "Follow the way on foot", "The arrow leads you around mountains, water and walls, and the distance is what you really walk. Routes are also planned with it. Needs Shortest Path Forever. Off, or without that addon: straight to the step.", "arrow" },
 	{ "size", "Size of the arrow", "The arrow and what belongs to it.", "arrow", "arrowScale" },

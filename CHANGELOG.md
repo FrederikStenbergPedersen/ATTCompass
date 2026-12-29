@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.19.3
+
+- The route of a zone no longer sends you to another zone to hand in a quest that has nothing to do with it. When you are in that zone anyway, it does come along.
+- A step where you hand something over no longer shows up when you don't have the item, like a Bloodpetal Sprout for Bloodpetal Zapper. It comes as soon as you have it with you.
+- When you can get that item in the same zone, there is a step for it: "Find Bloodpetal Sprout", with the quest it is for and how many you have.
+- New in the options: "Show where to fly on the flight map". Switch it off if you don't want the arrow there.
+
 ## 0.19.2
 
 - When Compass tells you to fly somewhere, the map of the flight master shows where: the arrow points at the place to click.

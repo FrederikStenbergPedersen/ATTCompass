@@ -327,7 +327,7 @@ events:SetScript("OnEvent", function(_, event)
 	if event == "BAG_UPDATE_COOLDOWN" then Charges()
 	elseif event ~= "PLAYER_REGEN_ENABLED" or itemLate then A.PlaceItem() end
 	-- ("Wool Cloth 12/60")
-	if event == "BAG_UPDATE_DELAYED" and E.target and E.target.lead.bring and A.PaintBoxes then A.PaintBoxes() end
+	if event == "BAG_UPDATE_DELAYED" and E.target and (E.target.lead.bring or E.target.lead.fetch) and A.PaintBoxes then A.PaintBoxes() end
 end)
 
 ---------------------------------------------------------------------------
