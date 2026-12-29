@@ -244,14 +244,15 @@ function E.Sees(id)
 	return false
 end
 -- Where an unfinished quest takes you: positions, and which creature or object ("n" or "o", id)
-function Q.Objective(questID)
+-- (done: what is finished already, see Q.DoneTargets)
+function Q.Objective(questID, done)
 	local db = QuestieModule("QuestieDB")
 	if not db then return nil end
 	local ok, objectives = pcall(db.QueryQuestSingle, questID, "objectives")
 	if not ok or type(objectives) ~= "table" then return nil end
 	for index, kind in ipairs({ "n", "o" }) do
 		for _, target in ipairs(type(objectives[index]) == "table" and objectives[index] or {}) do
-			local points = type(target) == "table" and target[1] and SpawnPoints(kind, target[1])
+			local points = type(target) == "table" and target[1] and not (done and done.Is(kind, target[1])) and SpawnPoints(kind, target[1])
 			if points then return points, kind, target[1] end
 		end
 	end
@@ -259,7 +260,7 @@ function Q.Objective(questID)
 	for _, item in ipairs(type(objectives[3]) == "table" and objectives[3] or {}) do
 		for field, kind in pairs({ npcDrops = "n", objectDrops = "o" }) do
 			local read, sources = false, nil
-			if type(item) == "table" and item[1] and db.QueryItemSingle then read, sources = pcall(db.QueryItemSingle, item[1], field) end
+			if type(item) == "table" and item[1] and db.QueryItemSingle and not (done and done.Is("i", item[1])) then read, sources = pcall(db.QueryItemSingle, item[1], field) end
 			for index, id in ipairs(read and type(sources) == "table" and sources or {}) do
 				if index > 10 then break end
 				local points = SpawnPoints(kind, id)
@@ -328,7 +329,8 @@ function Q.Carries(quest)
 		count = ok and ns.Num(count) or 0
 		local known = E.Now.watched[item] or { needs = {} }
 		E.Now.watched[item] = known
-		known.have, known.needs[1] = count, true
+		-- (only the look at the bags below may change what is there: it compares)
+		known.have, known.needs[1] = known.have or count, true
 		if count > 0 then return item, true end
 		local kind, from = Q.Dropper(item)
 		local found = kind ~= nil
@@ -669,6 +671,7 @@ local function FactionName(id)
 	local faction = ns.att.SearchForObject("factionID", id, "key")
 	return faction and (E.Name(faction)) or "a faction"
 end
+Q.Standing, Q.FactionName = Reputation, FactionName
 -- (it can also be asked by whoever sells or teaches it, or by what they are listed under)
 local function ReputationNeeded(o)
 	local group, depth = o, 0
@@ -1260,6 +1263,7 @@ end)
 -- What a vendor asks for something, in copper. Exactly once you had that window open, before that from what the item is
 -- worth: vendors ask five times that for armor and weapons and four times for the rest. A good standing takes off up to a
 -- tenth, so that is left out: better to go there and be short of a little than to miss what you could have had.
+E.Now.fees = {} -- { [copper] = true }: what quests ask for
 E.Now.prices, E.Now.waiting, E.Now.sums = {}, {}, {} -- { [item] = copper }, items the game still looks up, amounts asked for
 function E.Now.Price(o)
 	local item = ns.Num(o.itemID)
@@ -1334,8 +1338,10 @@ ns.On("READY", function()
 		-- (only when it makes a difference: not with every copper you loot)
 		local ok, now = pcall(function() return ns.Num(GetMoney()) end)
 		if not (ok and now) then return end
-		for sum in pairs(E.Now.sums) do
-			if (sum > now) ~= (sum > (had or 0)) then ns.Changed(1) break end
+		for _, sums in ipairs({ E.Now.sums, E.Now.fees }) do
+			for sum in pairs(sums) do
+				if (sum > now) ~= (sum > (had or 0)) then ns.Changed(1) break end
+			end
 		end
 		had = now
 	end)
@@ -1354,7 +1360,7 @@ function E.Now.Short(quest)
 		if count then
 			local known = E.Now.watched[item.id] or { needs = {} }
 			E.Now.watched[item.id] = known
-			known.have, known.needs[item.need] = count, true
+			known.have, known.needs[item.need] = known.have or count, true
 			if count < item.need and not reason and not E.Now.Opens(quest) then
 				reason = E.Now.Need(item.id, item.need, count)
 			end
@@ -1399,6 +1405,8 @@ function E.QuestStatus(quest, ahead)
 	local season = E.Now.Season(quest)
 	if season then return "season", season end
 	if not ahead and #E.Missing(quest) > 0 then return "blocked" end
+	local no, why = Q.NotNow(quest)
+	if no then return no, why end
 	local lacks = E.Now.Lacks(quest)
 	if lacks then return "item", lacks end
 	local level = LevelNeeded(quest)
@@ -1415,6 +1423,8 @@ function E.QuestStatus(quest, ahead)
 	if faction then return "rep", "You need a better standing with " .. faction .. "." end
 	local short = E.Now.Short(quest)
 	if short then return "item", short end
+	local fee = Q.CantPay(quest)
+	if fee then return "money", fee end
 	local other = Q.Unchosen(quest)
 	if other then return "closed", other end
 	return "ready"
@@ -1653,7 +1663,8 @@ function Q.Wants(thing, quest, finished)
 		if child.key == "objectiveID" and not finished[child.objectiveID] then
 			local some = false
 			for _, item in ipairs(type(child.cost) == "table" and child.cost or {}) do
-				if type(item) == "table" and item[1] == "i" and item[2] then
+				if type(item) == "table" and item[1] == "i" and item[2] and Q.Held(item[2], item[3] or 1) >= (item[3] or 1) then some = true
+				elseif type(item) == "table" and item[1] == "i" and item[2] then
 					local maker = Q.Maker(item[2])
 					if not maker and not (ns.Auction.Tradable and ns.Auction.Tradable(item[2])) then return end
 					some, loose = true, loose or not maker
@@ -1948,7 +1959,7 @@ function Q.HasFrom(objective, asked)
 				-- (look again when it arrives or runs out)
 				local known = E.Now.watched[provider[2]] or { needs = {} }
 				E.Now.watched[provider[2]] = known
-				known.have, known.needs[1] = count, true
+				known.have, known.needs[1] = known.have or count, true
 				local quest = objective.questID
 				if count > 0 then
 					E.Now.carried[quest or 0] = provider[2]
@@ -1996,6 +2007,7 @@ PlaceQuest = function(thing, quest, depth, open)
 		thing.verb = "Turn in to"
 		local kind, target = Q.TurnIn(id)
 		if kind and UsePlace(thing, kind, target) then return end
+		if kind and Q.UseInside(thing, Q.Inside(kind, target)) then return end
 		thing.who, thing.whoKey, thing.points = nil, nil, GamePoints(id)
 		if thing.points then
 			thing.whoKey = "q" .. id
@@ -2033,7 +2045,8 @@ PlaceQuest = function(thing, quest, depth, open)
 			return
 		end
 		thing.points = GamePoints(id)
-		local points, kind, target = Q.Objective(id)
+		local gone = Q.DoneTargets(quest, finished, ok and objectives)
+		local points, kind, target = Q.Objective(id, gone)
 		thing.points = thing.points or points
 		if target then
 			thing.whoKind, thing.whoID = kind, target
@@ -2050,15 +2063,34 @@ PlaceQuest = function(thing, quest, depth, open)
 		end
 		-- nobody knows where: most are done near where the quest came from. Better there than forgotten
 		if not thing.points then Q.Wants(thing, quest, finished) end
+		if not thing.points and not thing.wants then Q.LookedUp(thing, quest) end
+		if not thing.points and not thing.wants then Q.StraightOn(thing, quest) end
 		if not thing.points and not thing.wants then
-			local from = { points = CoordPoints(quest.coords) }
+			local other = Q.OtherPlace(id, gone)
+			if other then thing.points, thing.who, thing.whoKind, thing.whoID, thing.sold = other.points, other.who, other.whoKind, other.whoID, other.sold end
+		end
+		-- inside a dungeon: to its entrance
+		local found, whose
+		if not thing.points and not thing.wants then found, whose = Q.DungeonOf(quest, finished, gone) end
+		if found then
+			Q.UseInside(thing, found)
+			if whose and not thing.who then thing.whoKind, thing.whoID, thing.who = whose[1], whose[2], (whose[1] == "n" and E.NPCName or E.ObjectName)(whose[2]) end
+		end
+		if not thing.points and not thing.wants then
+			local from, back = {}, true
+			local kind, target = Q.TurnIn(id)
+			if kind then UsePlace(from, kind, target) end
+			if not from.points then from, back = { points = CoordPoints(quest.coords) }, false end
 			for _, npc in IDs(quest.qg, quest.qgs) do
 				if not from.points then UsePlace(from, "n", npc) end
 				break
 			end
 			if not from.points then UseProviders(from, quest) end
 			thing.points, thing.around = from.points, from.points and true or nil
-			if thing.around then thing.note = "Nobody has recorded where this is. The arrow leads to where you took the quest." end
+			if thing.around then
+				thing.note = (thing.inside and "This is inside " .. thing.inside .. "." or back and "No other place is known for this." or "Nobody has recorded where this is.")
+					.. (back and " The arrow leads to where you hand it in." or " The arrow leads to where you took the quest.")
+			end
 		end
 		return
 	end
@@ -2092,7 +2124,8 @@ PlaceQuest = function(thing, quest, depth, open)
 		if thing.whoKey then UsePlace(thing, "n", thing.whoID) return end
 		if UseProviders(thing, quest) then return end
 	end
-	-- started by an item: go where the item is
+	-- started by an item: you have it, or go where it is
+	if not carried and Q.Start(thing, quest) then return end
 	for _, item in IDs(quest.qs, quest.qss) do
 		thing.verb, thing.startItem = "Starts from an item:", item
 		-- (ATT often keeps who drops it with the quest)
@@ -2139,6 +2172,562 @@ PlaceQuest = function(thing, quest, depth, open)
 		local npc = Q.Giver(quest)
 		if npc then UsePlace(thing, "n", npc) end
 	elseif thing.startItem then thing.reason = thing.reason or "Starts from an item you have to find first. Nobody has recorded who drops it." end
+end
+
+-- What a quest needs besides what ATT says, read from Questie: kept, because every quest of a zone is asked for it
+do
+	local rows, NOTHING = {}, {}
+	local FIELDS = { spot = "triggerEnd", side = "requiredSourceItems", extra = "extraObjectives", skill = "requiredSkill", least = "requiredMinRep", most = "requiredMaxRep", during = "parentQuest" }
+	function Q.Row(questID)
+		if rows[questID] then return rows[questID] end
+		local db = QuestieModule("QuestieDB")
+		if not db then return NOTHING end
+		local row = {}
+		for name, field in pairs(FIELDS) do
+			local ok, value = pcall(db.QueryQuestSingle, questID, field)
+			row[name] = ok and value or nil
+		end
+		rows[questID] = row
+		return row
+	end
+	-- How many of an item you have with you. From then on the steps follow when it comes or goes
+	function Q.Held(item, need)
+		local ok, count = pcall(function() return (C_Item and C_Item.GetItemCount or GetItemCount)(item) end)
+		count = ok and ns.Num(count) or 0
+		local known = E.Now.watched[item] or { needs = {} }
+		E.Now.watched[item] = known
+		known.have, known.needs[need or 1] = known.have or count, true
+		return count
+	end
+	function Q.ItemName(item)
+		local name = C_Item and C_Item.GetItemNameByID and ns.Text(C_Item.GetItemNameByID(item))
+		if not name then E.waiting = true end
+		return name
+	end
+	local function List(value) return type(value) == "table" and value or {} end
+	local function First(value) return type(value) == "table" and value[1] or value end
+
+	-- Which of what a quest wants is done already: { ["n12"] = true, ["i34"] = true }. By ATT, which has the same order as
+	-- the game, and by the names in the game's own list.
+	function Q.DoneTargets(quest, finished, objectives)
+		local done, words = {}, {}
+		for _, child in ipairs(quest and quest.g or {}) do
+			if child.key == "objectiveID" and finished[child.objectiveID] then
+				for _, npc in IDs(child.cr, child.crs) do done["n" .. npc] = true end
+				for _, list in ipairs({ child.providers or {}, List(child.cost) }) do
+					for _, one in ipairs(list) do if type(one) == "table" and one[2] then done[tostring(one[1]) .. one[2]] = true end end
+				end
+			end
+		end
+		-- (needed for another part too: then it is not done)
+		for _, child in ipairs(quest and quest.g or {}) do
+			if child.key == "objectiveID" and not finished[child.objectiveID] then
+				for _, npc in IDs(child.cr, child.crs) do done["n" .. npc] = nil end
+				for _, list in ipairs({ child.providers or {}, List(child.cost) }) do
+					for _, one in ipairs(list) do if type(one) == "table" and one[2] then done[tostring(one[1]) .. one[2]] = nil end end
+				end
+			end
+		end
+		for _, objective in ipairs(objectives or {}) do
+			local text = objective.finished and ns.Text(objective.text)
+			if text and text ~= "" then words[#words + 1] = text:lower() end
+		end
+		function done.Is(kind, id)
+			if done[kind .. id] then return true end
+			local name
+			if #words > 0 then name = kind == "i" and Q.ItemName(id) or kind == "n" and ns.Text(E.NPCName(id)) or kind == "o" and ns.Text(E.ObjectName(id)) end
+			for _, text in ipairs(name and name ~= "" and words or {}) do if text:find(name:lower(), 1, true) then return true end end
+			return false
+		end
+		return done
+	end
+
+	-- Where it is, for quests neither ATT nor Questie has a place for. Looked up one by one: who or what is there, both know where
+	-- that is. With words when you don't go there for them
+	Q.AT = {
+		[1789] = { "n", 6177 }, -- Narm Faulk, south of Helm's Bed Lake
+		[1790] = { "n", 6172 }, -- Henze Faulk, at Heroes' Vigil
+		[5526] = { "n", 11492 }, -- the Felvine, behind Alzzin the Wildshaper
+		[92401] = { "n", 250657, "At the west side of the graveyard where Rath'mael is." },
+		[92474] = { "n", 263113, "Jump from the top of this tower." },
+		[94499] = { "n", 544, "Fill it in the water at Stonewatch Falls." }, -- Murloc Nightcrawler
+		[94500] = { "n", 6738, "Fill it in the lake around Astranaar." }, -- the innkeeper there
+		[97182] = { "n", 11878, item = 18775, after = { "n", 11489 } }, -- Nathanos Blightcaller has the feed, then Tendris Warpwood
+	}
+	function Q.LookedUp(thing, quest)
+		local at = Q.AT[quest.questID]
+		if not at then return end
+		if at.item and Q.Held(at.item) > 0 then at = at.after end
+		local place = {}
+		if UsePlace(place, at[1], at[2]) then thing.points = place.points
+		else Q.UseInside(thing, Q.Inside(at[1], at[2])) end
+		if not thing.points then return end
+		if at[3] then thing.note, thing.told = at[3], true
+		else thing.who, thing.whoKind, thing.whoID = place.who or E.NPCName(at[2]), at[1], at[2] end
+		thing.straight = true
+	end
+
+	-- Nothing to do on the way: bring it to somebody, or open what the quest is about. So that is where to go
+	function Q.StraightOn(thing, quest)
+		for _, child in ipairs(quest.g or {}) do if child.key == "objectiveID" then return end end
+		if Q.HasObjective(quest.questID) or List(Q.Row(quest.questID).extra)[1] then return end
+		local kind, target = Q.TurnIn(quest.questID)
+		if not kind then return end
+		local place = {}
+		if not UsePlace(place, kind, target) then Q.UseInside(thing, Q.Inside(kind, target)) end
+		thing.points, thing.who, thing.whoKind, thing.whoID, thing.straight = thing.points or place.points, place.who, place.whoKind, place.whoID, true
+	end
+
+	-- Everything a quest still wants, by Questie: { kind, id, item } each, item: who has it
+	local SOURCES = { { "npcDrops", "n" }, { "objectDrops", "o" }, { "vendors", "n", true } }
+	local function Sources(item)
+		local db, list = QuestieModule("QuestieDB"), {}
+		for _, source in ipairs(db and db.QueryItemSingle and SOURCES or {}) do
+			local ok, ids = pcall(db.QueryItemSingle, item, source[1])
+			for index, id in ipairs(ok and List(ids) or {}) do
+				if index > (source[3] and 60 or 10) then break end
+				if not (source[3] and OtherSide(id)) then list[#list + 1] = { source[2], id, sold = source[3] } end
+			end
+		end
+		return list
+	end
+	-- Of all who have an item the one closest to where the quest is, never a vendor on the other side of the world. A vendor
+	-- only when nobody else has it. Always the same one, so the step stays where it is
+	local closest = {}
+	local function Closest(item, quest)
+		local key = item .. ":" .. quest.questID
+		if closest[key] ~= nil then return closest[key] or nil end
+		if not QuestieModule("QuestieDB") then return nil end
+		local from = { points = CoordPoints(quest.coords) }
+		local giver = Q.Giver(quest)
+		if not from.points and giver then UsePlace(from, "n", giver) end
+		if not from.points then UseProviders(from, quest) end
+		if not from.points then
+			local kind, target = Q.TurnIn(quest.questID)
+			if kind then UsePlace(from, kind, target) end
+		end
+		local world, best, least = from.points and E.World(from.points[1]), nil, nil
+		for _, source in ipairs(Sources(item)) do
+			local place = { kind = source[1], id = source[2], sold = source.sold }
+			local found = UsePlace(place, source[1], source[2])
+			local _, distance = E.Nearest(found and place.points, world or nil)
+			distance = (found and distance or found and 1e6 or 1e8) + (source.sold and best and not best.sold and best.points and 1e7 or 0)
+			if not found then place.points = nil end
+			if not best or distance < least then best, least = place, distance end
+		end
+		closest[key] = best or false
+		return best
+	end
+	local function Targets(questID, done)
+		local db, list = QuestieModule("QuestieDB"), {}
+		if not db then return list end
+		local ok, what = pcall(db.QueryQuestSingle, questID, "objectives")
+		what = ok and List(what) or {}
+		for index, kind in pairs({ "n", "o" }) do
+			for _, target in pairs(List(what[index])) do
+				local id = First(target)
+				if type(id) == "number" and not done.Is(kind, id) then list[#list + 1] = { kind, id } end
+			end
+		end
+		for _, target in pairs(List(what[3])) do
+			local item = First(target)
+			if type(item) == "number" and not done.Is("i", item) then
+				for _, source in ipairs(Sources(item)) do list[#list + 1] = { source[1], source[2], item = item, sold = source.sold } end
+			end
+		end
+		-- (any of these counts for it)
+		for _, target in pairs(List(what[5])) do
+			for _, id in pairs(List(First(target))) do if type(id) == "number" then list[#list + 1] = { "n", id } end end
+		end
+		return list
+	end
+	-- Spots as Questie writes them: { [area] = { { x, y }, ... } }
+	local function Spots(areas)
+		local zones, points = QuestieModule("ZoneDB"), nil
+		for area, spots in pairs(zones and List(areas) or {}) do
+			local ok, map = pcall(zones.GetUiMapIdByAreaId, zones, area)
+			for _, spot in ipairs(ok and map and List(spots) or {}) do
+				if type(spot) == "table" and spot[1] and spot[1] > 0 and spot[2] and spot[2] > 0 then
+					points = points or {}
+					points[#points + 1] = { map, spot[1], spot[2] }
+				end
+			end
+		end
+		return points
+	end
+	-- Places only Questie has: where to scout, what to use, who counts for it, who sells it
+	function Q.OtherPlace(questID, done)
+		local row = Q.Row(questID)
+		local place = { points = Spots(List(row.spot)[2]) }
+		if place.points then return place end
+		for _, one in ipairs(List(row.extra)) do
+			place.points = Spots(one[1])
+			for _, target in ipairs(not place.points and List(one[5]) or {}) do
+				local kind = target[1] == "object" and "o" or target[1] == "monster" and "n"
+				if kind and type(target[2]) == "number" and UsePlace(place, kind, target[2]) then break end
+			end
+			if place.points then return place end
+		end
+		for _, target in ipairs(Targets(questID, done)) do
+			local quest = target.item and FindQuest(questID)
+			local one = quest and Closest(target.item, quest)
+			if quest and one and one.points then
+				if not (one.sold and Q.Held(target.item) > 0) then
+					return { points = one.points, who = one.who, whoKind = one.whoKind, whoID = one.whoID, whoKey = one.whoKey, sold = one.sold }
+				end
+			elseif not target.item then
+				one = {}
+				if UsePlace(one, target[1], target[2]) then return one end
+			end
+		end
+	end
+	-- The dungeon somebody or something is in: its name, and its entrance when ATT has that
+	local inside = {}
+	function Q.Inside(kind, id)
+		local key = kind .. id
+		if inside[key] ~= nil then return inside[key] or nil end
+		local db, zones, found = QuestieModule("QuestieDB"), QuestieModule("ZoneDB"), nil
+		if kind ~= "i" and db and zones then
+			pcall(function()
+				for area in pairs(List((kind == "n" and db.QueryNPCSingle or db.QueryObjectSingle)(id, "spawns"))) do
+					local name = not found and ns.Text(zones:GetLocalizedDungeonName(area))
+					if name then
+						found = { name = name }
+						for _, spot in ipairs(List(zones:GetDungeonLocation(area))) do
+							local map = zones:GetUiMapIdByAreaId(spot[1])
+							if map and spot[2] and spot[2] > 0 then
+								found.points = found.points or {}
+								table.insert(found.points, { map, spot[2], spot[3] })
+							end
+						end
+					end
+				end
+			end)
+		end
+		for _, source in ipairs(not (found and found.points) and ns.att.SearchForObject(kind == "n" and "npcID" or kind == "o" and "objectID" or "itemID", id, kind == "i" and "field" or "key", true) or {}) do
+			local parent, depth = source, 0
+			while parent and depth < 25 do
+				if parent.key == "instanceID" then
+					found = { name = found and found.name or (E.Name(parent)), points = CoordPoints(parent.coords) }
+					break
+				end
+				parent, depth = parent.sourceParent or parent.parent, depth + 1
+			end
+			if found and found.points then break end
+		end
+		if db then inside[key] = found or false end
+		return found
+	end
+	function Q.UseInside(thing, found)
+		if not found then return false end
+		thing.inside, thing.points = found.name, found.points
+		thing.note = "This is inside " .. found.name .. "." .. (found.points and " The arrow leads to the entrance." or "")
+		return found.points ~= nil
+	end
+	-- (and the name of who or what it is, when that is one)
+	function Q.DungeonOf(quest, finished, done)
+		local best, whose
+		local function Try(kind, id, who)
+			local found = not (best and best.points) and Q.Inside(kind, id)
+			if found and (found.points or not best) then best, whose = found, who end
+		end
+		for _, target in ipairs(Targets(quest.questID, done)) do if not target.sold then Try(target[1], target[2], target) end end
+		for _, child in ipairs(quest.g or {}) do
+			if child.key == "objectiveID" and not finished[child.objectiveID] then
+				for _, npc in IDs(child.cr, child.crs) do Try("n", npc, { "n", npc }) end
+				for _, list in ipairs({ child.providers or {}, List(child.cost) }) do
+					for _, one in ipairs(list) do
+						if type(one) == "table" and one[2] and (one[1] == "n" or one[1] == "o" or one[1] == "i") then Try(one[1], one[2], one[1] ~= "i" and { one[1], one[2] } or nil) end
+					end
+				end
+			end
+		end
+		return best, whose
+	end
+	-- What to do for it, in Questie's words: "Place the NG-5 Explosives (Blue)". Not what the game's own list says already
+	function Q.HowTo(questID, objectives)
+		local texts, row = {}, Q.Row(questID)
+		for _, one in ipairs(List(row.extra)) do
+			local text, index = ns.Text(one[3]), ns.Num(one[4])
+			local said = not text or text == "" or index and index > 0 and objectives and objectives[index] and objectives[index].finished
+			for _, objective in ipairs(objectives or {}) do
+				local words = ns.Text(objective.text)
+				said = said or words and words:lower():find(text:lower(), 1, true) ~= nil
+			end
+			for _, before in ipairs(texts) do said = said or before == text end
+			if not said and #texts < 4 then texts[#texts + 1] = text end
+		end
+		return texts
+	end
+
+	-- What you need on the way, and is nowhere in the objectives: a key, a charm, a part. { id, who, kind, whoID, sold } each,
+	-- of what you don't have. Once you had it, it is used up and not asked for again.
+	-- (these want any one of several things: named, but no step of their own)
+	Q.EITHER = { [8867] = true, [8903] = true, [8904] = true }
+	function Q.Side(quest)
+		local id, wants, asked = quest.questID, {}, {}
+		ns.char.had = ns.char.had or {}
+		local had = ns.char.had[id] or {}
+		for _, child in ipairs(quest.g or {}) do
+			for _, one in ipairs(child.key == "objectiveID" and List(child.cost) or {}) do if type(one) == "table" and one[1] == "i" then asked[one[2]] = true end end
+		end
+		for _, item in pairs(List(Q.Row(id).side)) do
+			if type(item) == "number" and not asked[item] then
+				if Q.Held(item) > 0 then
+					had[item] = true
+					ns.char.had[id] = had
+				elseif not had[item] then
+					local from = Closest(item, quest)
+					local want = from and { id = item, kind = from.kind, whoID = from.id, who = from.who, points = from.points, sold = from.sold }
+					if want and not want.points then want.inside = Q.Inside(from.kind, from.id) end
+					-- (from nobody: the quest gives it, or you make it on the way)
+					if want then wants[#wants + 1] = want end
+				end
+			end
+		end
+		return #wants > 0 and wants or nil
+	end
+	function Q.SideText(want)
+		local from = want.who and (((want.sold or want.kind == "o") and "from " or "dropped by ") .. want.who) or nil
+		if want.inside then from = (from and from .. ", " or "") .. "inside " .. want.inside.name end
+		return (Q.ItemName(want.id) or "an item") .. (from and ", " .. from or "")
+	end
+
+	-- Some NPCs only deal with you when you look like one of them, or can see them at all. Nobody has this as data: each was
+	-- looked up. item: what it takes. from: who changes you, and for how long that is counted on when the game doesn't say
+	Q.NEEDS = {
+		[1842] = { from = 11872, name = "Myranda the Hag", at = { 1422, 50.8, 77.8 }, spell = "Scarlet Illusion", say = "Ask for the Scarlet Illusion. Without that disguise Highlord Taelan Fordring attacks you." },
+		[11898] = { item = 15875, say = "Use the Rotten Apple when you are close. Without that disguise Crusader Lord Valdelmar attacks you." },
+		[3897] = { item = 5462, say = "Use Dartol's Rod of Transformation. Krolg only talks to you when you look like a furbolg." },
+		[7233] = { item = 8051, quests = { [2458] = true }, say = "When you see the tower, fire two flares with the Flare Gun, go to Taskmaster Fizzule and type /salute. In that order, or you are attacked." },
+		[11286] = { item = 13544, say = "Wear the Spectral Essence. Without it you can't see or talk to the ghosts of Caer Darrow." },
+		[16033] = { item = 22115, say = "You need the Extra-Dimensional Ghost Revealer to see this ghost." },
+		[16016] = { item = 22115, say = "You need the Extra-Dimensional Ghost Revealer to see this ghost." },
+		[9299] = { item = 11243, quests = { [3912] = true }, say = "You have to be a ghost for this. Use the Videre Elixir at the graveyard outside Gadgetzan." },
+		[10321] = { item = 16787, say = "Wear the Amulet of Draconic Subversion inside the den. Without it Emberstrife attacks you." },
+		[9516] = { item = 18802, quests = { [7623] = true }, say = "Use a Shadowy Potion to get through Jaedenar. Gorzeeki Wildeyes in the Burning Steppes sells them." },
+		[266847] = { quests = { [96784] = true }, say = "Be disguised as a member of the Syndicate." },
+		[255191] = { item = 274795, say = "Use the Embroidered Scabbard to meet the Veteran of the Third War." },
+	}
+	local HELPED = 1800 -- seconds
+	local function Changed(need)
+		if not need.spell then return true end
+		local found = false
+		for index = 1, 40 do
+			local ok, aura = pcall(function() return C_UnitAuras.GetBuffDataByIndex("player", index) end)
+			if not ok or not aura then break end
+			if ns.Text(aura.name) == need.spell then found = true break end
+		end
+		local when = ns.session.helped and ns.session.helped[need.from]
+		return found or when and GetTime() - when < HELPED or false
+	end
+	Q.hostile = {} -- { [npc] = true }: the one a step leads to turned out to be an enemy
+	local function After(thing, quest)
+		local npc = thing.whoKind == "n" and thing.whoID
+		if not npc or thing.status ~= "ready" and thing.status ~= "turnin" or thing.use or thing.startItem or thing.fetch or thing.helps then return end
+		local need = Q.NEEDS[npc]
+		if need and need.quests and not need.quests[quest.questID] then need = nil end
+		if need then
+			thing.need = need.say
+			if need.item then thing.needItem = Q.Held(need.item) == 0 and need.item or nil end
+			if need.from and Changed(need) then thing.need = nil
+			elseif need.from then
+				-- first to who changes you
+				thing.visit, thing.goal = need.from, thing.who
+				thing.whoKind, thing.whoID, thing.whoKey, thing.who, thing.points = "n", need.from, "visit:" .. need.from, nil, nil
+				local place = {}
+				UsePlace(place, "n", need.from)
+				thing.who, thing.points = place.who or need.name, place.points or { need.at }
+			end
+		elseif Q.hostile[npc] then
+			thing.need = "This NPC is hostile to you now, so something has to be done or worn first. Compass doesn't know what."
+			local before = E.Now.Before(quest)
+			local words = before and ns.Text(Q.Task(before))
+			if words and words ~= "" then thing.need = thing.need .. " The quest before it said: " .. words end
+		end
+	end
+	-- the quest that came right before one, when there is one
+	function E.Now.Before(quest)
+		local one, many = quest.sourceQuest, quest.sourceQuests
+		if not one and not many then many = Q.Before(quest.questID) end
+		for _, id in IDs(one, many) do if Done(id) then return id end end
+	end
+
+	-- A quest from your log: what you need on the way comes first
+	local function OnTheWay(thing, quest)
+		if thing.status ~= "active" or thing.helps or thing.failed then return end
+		local side = Q.Side(quest)
+		if not side then return end
+		thing.side = side
+		if Q.EITHER[quest.questID] then return end
+		for _, want in ipairs(side) do
+			if want.points then
+				thing.fetch, thing.verb, thing.status = { id = want.id, need = 1, sold = want.sold, way = true }, "Find", "ready"
+				thing.points, thing.who, thing.several, thing.whoKind, thing.whoID, thing.whoKey = want.points, want.who, nil, want.kind, want.whoID, "fetch:" .. want.id
+				thing.note, thing.around, thing.wants, thing.parts, thing.inside = nil, nil, nil, nil, nil
+				return
+			end
+		end
+	end
+	local place = PlaceQuest
+	PlaceQuest = function(thing, quest, depth, open)
+		place(thing, quest, depth, open)
+		OnTheWay(thing, quest)
+		After(thing, quest)
+	end
+
+	-- The item that starts a quest is in your bags: use it. The arrow leads to where that quest goes on
+	function Q.Start(thing, quest)
+		for _, item in IDs(quest.qs, quest.qss) do
+			if Q.Held(item) > 0 then
+				local on = ObjectivePlace(quest, {})
+				if not on then
+					local points, kind, target = Q.Objective(quest.questID)
+					on = points and { points = points } or nil
+				end
+				if not on then
+					local kind, target = Q.TurnIn(quest.questID)
+					on = {}
+					if not kind then kind, target = "n", (Q.Giver(quest)) end
+					if target and UsePlace(on, kind, target) then
+						local town = E.MapName(on.points[1][1])
+						thing.taker = (on.who or "the quest giver") .. (town and " in " .. town or "")
+					end
+				end
+				thing.points = on.points
+				if not thing.points then
+					-- (nobody knows how it goes on: it can be used right here)
+					local map = ns.Num(C_Map.GetBestMapForUnit("player"))
+					local spot = map and C_Map.GetPlayerMapPosition(map, "player")
+					local x, y
+					if spot then x, y = spot:GetXY() end
+					x, y = ns.Num(x), ns.Num(y)
+					if x and y then thing.points = { { map, x * 100, y * 100 } } end
+				end
+				thing.use, thing.verb, thing.whoKey = item, "Use", "use:" .. item
+				thing.who, thing.whoKind, thing.whoID = nil, nil, nil
+				return true
+			end
+		end
+		return false
+	end
+	function Q.UseItem(item)
+		local ok, icon = pcall(function() return (C_Item and C_Item.GetItemIconByID or GetItemIcon)(item) end)
+		return { id = item, icon = ok and icon or nil, name = Q.ItemName(item) or "the item" }
+	end
+	-- "150 gold", when the text of a quest names a price. In copper too
+	function Q.Fee(questID)
+		local text = ns.Text(Q.Task(questID))
+		local gold, silver = text and tonumber(text:match("(%d+) gold")), text and tonumber(text:match("(%d+) silver coin"))
+		if not gold and not silver then return nil end
+		return (gold and gold .. " gold" or "") .. (gold and silver and " " or "") .. (silver and silver .. " silver" or ""), (gold or 0) * 10000 + (silver or 0) * 100
+	end
+
+	-- Only offered while you are on another one, by ATT's notes: { quest = { any of these } }
+	Q.DURING = { [619] = { 618 }, [779] = { 793, 717 }, [795] = { 793, 717 }, [1191] = { 1190 }, [5421] = { 5386 } }
+	-- Only on some days: { from month, day, to month, day }
+	Q.DAYS = { [8860] = { 1231, 1231, "on 31 December" }, [8861] = { 1231, 1231, "on 31 December" }, [8827] = { 1225, 1299, "from 25 December" }, [8828] = { 1225, 1299, "from 25 December" } }
+	-- Skills only ATT's notes have: { skill, level }
+	Q.SKILLS = { [8799] = { 185, 300 }, [8763] = { 185, 300 }, [1579] = { 356, 30 } }
+	-- Why a quest is not offered now, for what ATT only writes down in words or doesn't know: status, reason
+	function Q.NotNow(quest)
+		local id = quest.questID
+		local row, with = Q.Row(id), Q.DURING[id]
+		if not with and type(row.during) == "number" and row.during > 0 then with = { row.during } end
+		if with and #with > 0 then
+			local on = false
+			for _, other in ipairs(with) do on = on or OnQuest(other) end
+			local first = FindQuest(with[1])
+			if not on then return "closed", "Only while you are on \"" .. (first and E.Name(first) or "another quest") .. "\"." end
+		end
+		local days = Q.DAYS[id]
+		if days then
+			local ok, today = pcall(function() return C_DateAndTime.GetCurrentCalendarTime() end)
+			local at = ok and today and (ns.Num(today.month) or 0) * 100 + (ns.Num(today.monthDay) or 0)
+			if at and (at < days[1] or at > days[2]) then return "season", "Only " .. days[3] .. "." end
+		end
+		local skill = Q.SKILLS[id] or not quest.requireSkill and List(row.skill)[1] and row.skill
+		if skill and (ns.Num(skill[2]) or 0) > 0 then
+			local short = E.Now.Skill({ requireSkill = skill[1], learnedAt = skill[2] })
+			if short then return "skill", short end
+		end
+		local least, most = not quest.minReputation and List(row.least), not quest.maxReputation and List(row.most)
+		if least and least[1] and ns.Num(least[2]) then
+			local have = Q.Standing(least[1])
+			if have and have < least[2] then return "rep", "You need a better standing with " .. Q.FactionName(least[1]) .. "." end
+		end
+		if most and most[1] and ns.Num(most[2]) then
+			local have = Q.Standing(most[1])
+			if have and have >= most[2] then return "rep", "Your standing with " .. Q.FactionName(most[1]) .. " is too good for this." end
+		end
+	end
+	-- What you hand over on the spot can cost money too
+	function Q.CantPay(quest)
+		local words, copper = Q.Fee(quest.questID)
+		if words and E.Bring(quest) then
+			local ok, money = pcall(function() return ns.Num(GetMoney()) end)
+			E.Now.fees[copper] = true
+			if ok and money and money < copper then return "This costs " .. words .. ", which you don't have yet." end
+		end
+	end
+
+	ns.On("READY", function()
+		local eyes = CreateFrame("Frame")
+		for _, event in ipairs({ "PLAYER_TARGET_CHANGED", "GOSSIP_SHOW", "GOSSIP_CLOSED" }) do pcall(eyes.RegisterEvent, eyes, event) end
+		pcall(function() eyes:RegisterUnitEvent("UNIT_AURA", "player") end)
+		local talking
+		local function Npc(unit)
+			local guid = ns.Text(UnitGUID(unit))
+			return guid and guid:sub(1, 8) == "Creature" and tonumber((select(6, strsplit("-", guid)))) or nil
+		end
+		local function Again()
+			E.Forget()
+			ns.Changed(0.3)
+		end
+		local function Look(event)
+			local lead = E.target and E.target.lead
+			if event == "GOSSIP_SHOW" then talking = Npc("npc")
+			elseif event == "GOSSIP_CLOSED" then talking = nil
+			elseif event == "UNIT_AURA" then
+				for _, need in pairs(Q.NEEDS) do
+					if need.spell then
+						local now = Changed(need)
+						if need.was ~= nil and need.was ~= now then Again() end
+						need.was = now
+					end
+				end
+			elseif lead and lead.whoKind == "n" and (lead.status == "ready" or lead.status == "turnin") and (lead.kind == "quest" or lead.viaQuest) and not lead.fetch then
+				local npc = Npc("target")
+				if npc ~= lead.whoID then return end
+				local ok, enemy = pcall(function() return UnitCanAttack("player", "target") end)
+				enemy = ok and enemy == true or false
+				if enemy and ns.session.helped then
+					local need = Q.NEEDS[npc]
+					if need and need.from and ns.session.helped[need.from] then
+						-- (the disguise ran out)
+						ns.session.helped[need.from] = nil
+						Again()
+					end
+				end
+				if (Q.hostile[npc] or false) ~= enemy then
+					Q.hostile[npc] = enemy or nil
+					Again()
+				end
+			end
+		end
+		eyes:SetScript("OnEvent", function(_, event) pcall(Look, event) end)
+		if C_GossipInfo and C_GossipInfo.SelectOption then
+			hooksecurefunc(C_GossipInfo, "SelectOption", function()
+				for _, need in pairs(Q.NEEDS) do
+					if need.from and need.from == talking then
+						ns.session.helped = ns.session.helped or {}
+						ns.session.helped[talking] = GetTime()
+						Again()
+					end
+				end
+			end)
+		end
+	end)
 end
 
 -- Ordinary goods: ATT keeps those in one list for the whole game, without who sells them. Questie knows that, and what
@@ -3016,8 +3605,9 @@ local function Elsewhere(report, stop, here)
 	return here and stop.point and E.AreaOf(report.place, E.World(stop.point)) ~= here and OTHER_AREA or 0
 end
 function E.Hidden(thing) return ns.char.hidden and ns.char.hidden[thing.key] end
+function E.Now.Special(o) return (o.key == "speciesID" or o.speciesID) and "pet" or (o.key == "toyID" or o.toyID) and "toy" or "mount" end
 -- What you can leave out of the steps as a whole. It still counts, and stays in the lists of the window.
-E.GROUPS = { { "rare", "Rares" }, { "pvp", "PvP" }, { "trade", "Waylaid Crates and writs" }, { "dungeon", "Dungeon quests" }, { "vendor", "Appearances from vendors" }, { "recipe", "Recipes from vendors" }, { "special", "Mounts/toys/pets from vendors" } }
+E.GROUPS = { { "rare", "Rares" }, { "pvp", "PvP" }, { "trade", "Waylaid Crates and writs" }, { "dungeon", "Dungeon quests" }, { "vendor", "Appearances from vendors" }, { "recipe", "Recipes from vendors" }, { "mount", "Mounts from vendors" }, { "pet", "Pets from vendors" }, { "toy", "Toys from vendors" } }
 local TRADE = -808 -- ATT's header "Trade Logistics" (it has no name of its own there)
 local function GroupOf(thing, place)
 	local pvp = (ns.att.HeaderConstants or {}).PVP
@@ -3040,7 +3630,10 @@ local function LeftOut(thing, place)
 	-- (whatever else it belongs to: what counts is that you would have to pay for it)
 	if out.vendor and thing.kind == "look" and thing.verb == "Buy from" and not thing.viaQuest then return "vendor" end
 	if out.recipe and thing.kind == "recipe" and thing.verb == "Buy from" and not thing.viaQuest then return "recipe" end
-	if out.special and thing.kind == "special" and thing.verb == "Buy from" and not thing.viaQuest then return "special" end
+	if thing.kind == "special" and thing.verb == "Buy from" and not thing.viaQuest then
+		local what = E.Now.Special(thing.o)
+		if out[what] then return what end
+	end
 	if thing.group == nil then thing.group = GroupOf(thing, place) or false end
 	return thing.group and out[thing.group] and thing.group or nil
 end
@@ -4513,14 +5106,18 @@ function E.BackFromRare()
 	ChooseTarget(true)
 	ns.Fire("TARGET")
 end
--- Whether a step picked by hand is over: the Thing is collected, or its quest moved on (accepted, finished, handed in)
+-- Whether a step picked by hand is over: the Thing is collected, its quest moved on (accepted, finished, handed in), or
+-- the item it was about is in your bags now
 function E.TargetDone(stop)
 	if stop.shop then return true end -- (it is made anew each time: not there any more is done)
 	local thing = stop.lead
 	local quest = thing.viaQuest or (thing.o.key == "questID" and thing.o) or nil
 	if E.Collected(thing.o) then return true end
 	if not quest then return ns.Auction.Away(thing) end
-	return Done(quest.questID) and not thing.helps or E.QuestStatus(quest) ~= thing.status
+	if Done(quest.questID) and not thing.helps or E.QuestStatus(quest) ~= thing.status and not thing.fetch then return true end
+	if not (thing.startItem or thing.fetch or thing.bring or thing.use or thing.visit) then return false end
+	local now = E.Describe(thing.o)
+	return now.startItem ~= thing.startItem or now.use ~= thing.use or now.visit ~= thing.visit or (now.fetch and now.fetch.id) ~= (thing.fetch and thing.fetch.id)
 end
 
 -- What was collected since the last look at this zone
@@ -5026,6 +5623,36 @@ function E.Nearby()
 	end)
 	return near
 end
+-- What a step needs that nobody would guess, as lines: a disguise, a key, money, which dungeon, what to use where
+function E.Now.Needs(stop, all)
+	local lines, lead = {}, stop.lead
+	if stop.shop or lead.visit or lead.use then return lines end
+	local function Say(label, text) lines[#lines + 1] = { label = label, text = text } end
+	if lead.need then Say("First: ", lead.need .. (lead.needItem and " Not in your bags: " .. (Q.ItemName(lead.needItem) or "the item for it") .. "." or "")) end
+	if lead.inside then Say("Inside: ", lead.inside .. (lead.around and "." or ". The arrow leads to the entrance.")) end
+	local quest = lead.viaQuest or lead.kind == "quest" and lead.o or nil
+	if not quest or lead.failed then return lines end
+	local any = {}
+	for _, want in ipairs(lead.side or {}) do
+		if Q.EITHER[quest.questID] then any[#any + 1] = Q.ItemName(want.id)
+		elseif not (lead.fetch and lead.fetch.id == want.id) then Say("Also needed: ", Q.SideText(want)) end
+	end
+	if #any > 0 then Say("Used for it: ", table.concat(any, ", ")) end
+	if lead.fetch then return lines end
+	local fee = lead.status ~= "blocked" and #stop.things == 1 and Q.Fee(quest.questID)
+	if fee then Say("Costs: ", fee) end
+	if lead.status == "active" then
+		if lead.sold and lead.who then Say("Sold by: ", lead.who) end
+		local ok, objectives = pcall(C_QuestLog.GetQuestObjectives, quest.questID)
+		-- (nobody knows where: then the quest's own words are the best there is)
+		local task = (lead.around or lead.straight) and ns.Text(Q.Task(quest.questID))
+		if task and task ~= "" then Say("The quest: ", E.Now.Clip(task, all and 600 or 200)) end
+		for index, text in ipairs(Q.HowTo(quest.questID, ok and type(objectives) == "table" and objectives or nil)) do
+			if all or index <= 2 then Say("To do: ", text) end
+		end
+	end
+	return lines
+end
 -- What there is to do for it where you are, in a few lines: { text = "3/4 Intact Makrura Eye", from = "Makrura Clacker" }
 -- all: also what is somewhere else
 local HERE_LINES = 2
@@ -5038,6 +5665,12 @@ function E.HereLines(stop, all)
 		return lines
 	end
 	if lead.failed or lead.choice then lines[1] = { text = lead.note }
+	elseif lead.visit then
+		lines[1] = { text = lead.need }
+		lines[2] = { label = "Needed for: ", text = (E.Name(lead.viaQuest or lead.o)) }
+	elseif lead.use then
+		lines[1] = { text = "In your bags. It starts a quest." }
+		if lead.taker then lines[2] = { label = "Take it to: ", text = lead.taker } end
 	elseif lead.status == "active" then
 		local quest, me = lead.viaQuest or lead.o, E.PlayerWorld()
 		local ok, objectives = pcall(C_QuestLog.GetQuestObjectives, quest.questID)
@@ -5085,6 +5718,8 @@ function E.HereLines(stop, all)
 			lines[#lines + 1] = { label = "Hand over: ", text = table.concat(bring, ", ", 1, count) .. (#bring > count and " and " .. (#bring - count) .. " more" or "") }
 		end
 	end
+	-- (what you need first goes before what it is for)
+	for index, text in ipairs(E.Now.Needs(stop, all)) do table.insert(lines, index, text) end
 	local have = lead.fetch and Q.Fetched(stop)
 	if have then table.insert(lines, 1, { label = "You have: ", text = have }) end
 	local open = E.OpenFirst(lead)
@@ -5108,6 +5743,10 @@ E.LogIndex = LogIndex
 function E.QuestItem(stop)
 	local open = E.OpenFirst(stop.lead)
 	if open and open.icon then return { id = open.id, icon = open.icon } end
+	if stop.lead.use then
+		local item = Q.UseItem(stop.lead.use)
+		return item.icon and { id = item.id, icon = item.icon } or nil
+	end
 	if not GetQuestLogSpecialItemInfo then return nil end
 	for _, thing in ipairs({ stop.lead, unpack(stop.things) }) do
 		local quest = thing.viaQuest or thing.kind == "quest" and thing.o
@@ -5238,6 +5877,8 @@ function E.Instruction(stop)
 	if stop.shop then return ns.Auction.WHAT[stop.shop] .. " " .. ns.Auction.WHERE[stop.shop] end
 	local who = stop.who or lead.who
 	if lead.kind == "explore" then return "Explore " .. (E.Name(lead.o)) end
+	if lead.visit then return "Talk to " .. (lead.who or "an NPC") end
+	if lead.use then return "Use " .. (Q.ItemName(lead.use) or "the item that starts the quest") end
 	if lead.status == "turnin" then return "Turn in to " .. (who or "the quest giver") end
 	if lead.failed then return "Take " .. (E.Name(lead.viaQuest or lead.o)) .. " again" end
 	if lead.status == "active" then return "Finish " .. (E.Name(lead.viaQuest or lead.o)) end
@@ -5245,7 +5886,7 @@ function E.Instruction(stop)
 	if lead.fetch then
 		local name = C_Item and C_Item.GetItemNameByID and ns.Text(C_Item.GetItemNameByID(lead.fetch.id))
 		if not name then E.waiting = true end
-		return "Find " .. (name or "what the quest needs")
+		return (lead.fetch.sold and "Get " or "Find ") .. (name or "what the quest needs")
 	end
 	if lead.startItem then
 		local name = C_Item and C_Item.GetItemNameByID and ns.Text(C_Item.GetItemNameByID(lead.startItem))
@@ -5270,6 +5911,8 @@ function E.Task(stop)
 	local who = stop.who or lead.who
 	local quest = lead.kind == "quest" or lead.viaQuest
 	if lead.kind == "explore" then return "explore", (E.Name(lead.o)) end
+	if lead.visit then return "choose", lead.who or "an NPC" end
+	if lead.use then return "use", Q.ItemName(lead.use) or "the item that starts the quest" end
 	if lead.status == "turnin" then return "turnin", who or "the quest giver" end
 	if lead.failed then return "failed", (E.Name(lead.viaQuest or lead.o)) end
 	if lead.status == "active" then return "active", (E.Name(lead.viaQuest or lead.o)) end
@@ -5277,7 +5920,7 @@ function E.Task(stop)
 	if lead.fetch then
 		local name = C_Item and C_Item.GetItemNameByID and ns.Text(C_Item.GetItemNameByID(lead.fetch.id))
 		if not name then E.waiting = true end
-		return "find", name or "what the quest needs"
+		return lead.fetch.sold and "get" or "find", name or "what the quest needs"
 	end
 	if lead.startItem then
 		local name = C_Item and C_Item.GetItemNameByID and ns.Text(C_Item.GetItemNameByID(lead.startItem))
@@ -5332,12 +5975,13 @@ function E.Creature(stop)
 	return lead.whoKind == "n" and lead.whoID or nil
 end
 -- Short enough to read while walking
-local function Clip(text)
+local function Clip(text, most)
 	text = strtrim((text:gsub("%s*\n%s*", " ")))
-	if #text <= 150 then return text end
+	if #text <= (most or 150) then return text end
 	-- up to the end of a word; the window has all of it
-	return (text:sub(1, 140):gsub("%s+%S*$", "")) .. "..."
+	return (text:sub(1, (most or 150) - 10):gsub("%s+%S*$", "")) .. "..."
 end
+E.Now.Clip = Clip
 -- Where the objectives of a quest are, when none of what is known about them is in this place: "Ashenvale"
 local function DoneElsewhere(quest, place)
 	if not place or place.instance then return nil end
@@ -5433,8 +6077,14 @@ function E.Lines(stop, brief)
 		Say(lead.note)
 		return lines
 	end
+	if lead.visit or lead.use then
+		for _, line in ipairs(E.HereLines(stop, true)) do Say(line.text, line.label) end
+		if lead.use and quest then Say((E.Name(quest)), "Starts the quest: ") end
+		return lines
+	end
+	for _, line in ipairs(E.Now.Needs(stop, true)) do Say(line.text, line.label) end
 	-- (the window shows this by itself)
-	if not brief and (lead.failed or lead.around or lead.wants) and lead.note then Say(lead.note) end
+	if not brief and (lead.failed or lead.around and not lead.inside or lead.wants or lead.told) and lead.note then Say(lead.note) end
 	if lead.parts then Q.PartLines(lead.parts, Say) end
 	local label
 	if lead.status == "active" then label = nil
@@ -5451,7 +6101,7 @@ function E.Lines(stop, brief)
 		label = "Needed for"
 		local have = Q.Fetched(stop)
 		if have then Say(have, "You have: ") end
-		if lead.who and not title:find((lead.who:lower():gsub("s$", "")), 1, true) then Say(lead.who .. more, lead.whoKind == "o" and "From: " or "Dropped by: ") end
+		if lead.who and not title:find((lead.who:lower():gsub("s$", "")), 1, true) then Say(lead.who .. more, (lead.fetch.sold or lead.whoKind == "o") and "From: " or "Dropped by: ") end
 	elseif only then label = "Hand over"
 	elseif quest then label = "Pick up"
 	elseif lead.verb == "Buy from" then label = "Buy"
@@ -5467,7 +6117,7 @@ function E.Lines(stop, brief)
 	end
 	if brief and only then for _, good in ipairs(names) do Say(good.name, "Hand over: ") end end
 	for _, text in ipairs(bring) do Say(text, "Hand over: ") end
-	if lead.status == "active" and lead.who and not lead.parts and not title:find(lead.who:lower(), 1, true) then
+	if lead.status == "active" and lead.who and not lead.parts and not lead.sold and not title:find(lead.who:lower(), 1, true) then
 		local said = false
 		for _, good in ipairs(names) do said = said or good.name:lower():find(lead.who:lower(), 1, true) end
 		if not lead.failed and (brief or not said) then Say("Look for " .. lead.who .. more .. ".") end
@@ -5489,7 +6139,8 @@ function E.Lines(stop, brief)
 	if stop.held and not E.IsTarget(stop) then Say("What it needs is all over this zone, so it can wait.") end
 	if lead.needed then Say("Needed for " .. (E.Name(lead.needed)) .. ", which is new for your account.") end
 	local hint = not brief and ns.db.hints and (ns.Text(Read(lead.o, "description")) or lead.viaQuest and ns.Text(Read(lead.viaQuest, "description")))
-	if hint and hint ~= "" then Say(Clip(hint)) end
+	-- (a note says how it works: cut off it is no use)
+	if hint and hint ~= "" then Say(Clip(hint, 600)) end
 	return lines
 end
 function E.Summary(stop)

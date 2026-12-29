@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.21.0
+
+- Picking up a library book now ends the step to find it, also when you chose that step yourself. Before, "Find Undead Potatoes" could stay on the panel with the book already in your bags. This goes for every item you have to find before somebody takes a quest.
+- Every quest was checked from picking it up to handing it in, for what it needs and whether the steps keep up with it:
+  - Some NPCs only deal with you in disguise or with a certain item, like Highlord Taelan Fordring. The step now says so, and leads to who gives you the disguise first.
+  - A key, charm or part you need on the way is a step of its own, with who has it, like the two keys for the prisoners in Durnholde Keep. What else you need is named too.
+  - When the item that starts a quest is already in your bags, the step is to use it, with a button next to the arrow. Before, it still led to who drops it.
+  - When one part of a quest is done, the arrow and the name go on to what is left.
+  - Quests inside a dungeon name the dungeon, and the arrow leads to its entrance. That was "Nobody has recorded where this is" before.
+  - More quests have a place: spots to explore, things to use, and what a vendor sells, from the vendor closest to the quest.
+  - "To do" says what to use or place when the quest log doesn't, and "Costs" says how much money a quest asks for.
+  - When nobody has recorded the place, the arrow leads to where you hand the quest in, and you see the text of the quest itself.
+  - Quests that need a reputation or a skill ATT doesn't know, another quest in your log, or a certain day are no steps until they can be done.
+  - When the NPC of your step turns out to be hostile, the step says that something else has to be done first.
+- Longer notes from ATT are no longer cut off halfway.
+- Mounts, pets and toys from vendors are three separate choices now, on the steps panel and under "Show". If you had left them out together, all three stay left out.
+- Quests that only ask you to bring something to somebody lead straight to them.
+- Some quests that had no place at all have one now, looked up one by one, like Edward Heartweaver in the Ruins of Lordaeron.
+
 ## 0.20.0
 
 - Mounts at vendors ATT knows no reputation for, like the Lavender Kodo from Tylana Clawhoof, are no longer steps before your standing is high enough. Compass reads it from the item itself, or from the other mounts of that kind. When a vendor's window says you can't buy something yet, Compass now goes by that too.

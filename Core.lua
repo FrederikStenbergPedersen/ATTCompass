@@ -209,6 +209,11 @@ events:SetScript("OnEvent", function(_, event, arg)
 		ns.char.mailed = ns.char.mailed or {} -- { [itemID] = { count, base } }: bought and not taken out of the mailbox yet
 		ns.db.usedAt = ns.db.usedAt or {} -- { Auctioneer = { [map] = { map, x, y } } }, and Banker and Mailbox: where you used one
 		ns.char.leftOut = ns.char.leftOut or {} -- { [group] = true }, see E.GROUPS
+		-- (these three were one, up to 0.20.0)
+		if ns.char.leftOut.special then
+			for _, group in ipairs({ "mount", "pet", "toy" }) do ns.char.leftOut[group] = true end
+			ns.char.leftOut.special = nil
+		end
 		ns.char.side, ns.db.lookAhead = nil, nil -- (from test versions)
 		if ns.char.tour then ns.char.tour.done = nil end
 		ns.db.progressScale, ns.db.progressPoint = nil, nil -- (the bar is part of the steps now)

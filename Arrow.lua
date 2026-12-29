@@ -379,6 +379,8 @@ local TASK = {
 	explore = { "Explore", C.blue, nil, "Interface\\Icons\\INV_Misc_Map_01" },
 	open = { "Open", C.blue, "VignetteLoot", "Interface\\Icons\\INV_Box_01" },
 	find = { "Find", C.blue, nil, "Interface\\Icons\\INV_Misc_Bag_08" },
+	get = { "Get", C.blue, nil, GOSSIP .. "VendorGossipIcon" },
+	use = { "Use", C.blue, nil, "Interface\\Icons\\INV_Misc_Bag_08" },
 }
 local function PaintTask(icon, text, stop)
 	local kind, name = E.Task(stop)
