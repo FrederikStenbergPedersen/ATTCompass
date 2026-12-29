@@ -55,6 +55,7 @@ local function Edges(frame, alpha, color)
 		if i <= 2 then edge:SetHeight(1) else edge:SetWidth(1) end
 	end
 end
+T.Edges = Edges
 -- The game's own stone, warmed up a little, light from above, with a thin bronze edge
 function T.Panel(frame)
 	local stone = frame:CreateTexture(nil, "BACKGROUND", nil, 1)

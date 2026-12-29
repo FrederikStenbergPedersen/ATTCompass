@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.15.1
+
+- The goal you are working on now has a clean gold edge in "What do you want to finish?", instead of a stretched yellow glow.
+
 ## 0.15.0
 
 - Leave whole groups out of your steps: PvP, Waylaid Crates and writs, or dungeon quests. Right-click a step or the arrow and choose "Show in the steps". A line below the steps tells you what is left out here, and you can click it to choose again. It only changes the steps, the arrow, the route and the map: everything still counts, and stays under "Everything here". Each character has its own choice.
