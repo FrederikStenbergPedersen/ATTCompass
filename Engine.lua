@@ -3848,11 +3848,12 @@ local LINES = {
 	{ "boat", "Alliance", { "Feathermoon", 1, -4197.3, 3286.6 }, { "the Forgotten Coast", 1, -4347.8, 2444.4 } },
 }
 -- Rough times in seconds: only good enough to compare ways with each other
--- (boarding a flight takes longer than this, but then you can sit back: when it is about as quick, it is the better way)
-local FLY, BOARD_FLIGHT, BOARD_LINE, HEARTH = 1 / 26, 5, 200, 25
+-- (a flight also costs the time to talk to the flight master and to mount up again. While you are in the air you can sit
+-- back, so that time weighs less than riding: a long flight wins a tie, a short one after a long ride doesn't)
+local FLY, BOARD_FLIGHT, BOARD_LINE, HEARTH = 1 / 26 * 0.75, 20, 200, 25
 local AROUND = 1.1 -- nobody rides in a straight line
--- What a ride has to save. A flight costs you nothing, a boat may keep you waiting for longer than that
-local FAR, WORTH_IT, WORTH_FLIGHT = 110, 60, 5
+-- What a ride has to save. A boat may keep you waiting for longer than a flight master does
+local FAR, WORTH_IT, WORTH_FLIGHT = 110, 60, 15
 local HEARTH_WORTH = 120 -- it is only ready now and then: not for a short walk
 local ON_FOOT, MOUNTED, RIDES_FROM = 7, 11, 40 -- yards a second, and the level most have a mount from
 -- How fast you get around: on foot, or on the mount you were last seen on

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.16.1
+
+- No more flights that take longer than riding straight there. Boarding and mounting up again now count in full, so a short flight after a long ride is no longer suggested.
+
 ## 0.16.0
 
 - What is shown as the next step stays the next step. After every finished step the route was worked out from scratch, which could move steps far up or down the list for no good reason. Now it keeps its order, fits in what is new, and only changes when another way is shorter. Clearing an area before you leave it still goes first.
