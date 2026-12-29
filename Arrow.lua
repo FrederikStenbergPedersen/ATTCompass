@@ -149,6 +149,7 @@ function A.Tick()
 	-- your Hearthstone lies next to the arrow while it is the way to go
 	local hearth = ride and ride.kind == "hearth" or false
 	A.ride = ride
+	if ride then E.riding = stop.key end
 	-- the box of your step says it too
 	local said = ride and E.RideText(ride) or nil
 	if said ~= A.rideText then
@@ -324,6 +325,8 @@ events:SetScript("OnEvent", function(_, event)
 	if not (hud and ns.ready) then return end
 	if event == "BAG_UPDATE_COOLDOWN" then Charges()
 	elseif event ~= "PLAYER_REGEN_ENABLED" or itemLate then A.PlaceItem() end
+	-- ("Wool Cloth 12/60")
+	if event == "BAG_UPDATE_DELAYED" and E.target and E.target.lead.bring and A.PaintBoxes then A.PaintBoxes() end
 end)
 
 ---------------------------------------------------------------------------
@@ -362,6 +365,7 @@ local TASK = {
 	failed = { "Failed", C.red, "QuestTurnin", GOSSIP .. "ActiveQuestIcon", true },
 	active = { "In progress", C.dim, "QuestTurnin", GOSSIP .. "ActiveQuestIcon", true },
 	turnin = { "Turn in", C.green, "QuestTurnin", GOSSIP .. "ActiveQuestIcon" },
+	bring = { "Bring items to", C.green, "QuestTurnin", GOSSIP .. "ActiveQuestIcon" },
 	rare = { "Kill rare", C.orange, "VignetteKill", GOSSIP .. "BattleMasterGossipIcon" },
 	kill = { "Kill", C.red, nil, GOSSIP .. "BattleMasterGossipIcon" },
 	buy = { "Buy from", C.blue, nil, GOSSIP .. "VendorGossipIcon" },
@@ -415,6 +419,7 @@ end
 local function Report()
 	local tour = E.Tour()
 	-- (on a route through another zone: of that zone, if it is known)
+	if E.Home() then return E.HomeReport() end
 	return not tour and E.here or tour and (tour.id == E.here.place.id and E.here or E.reports[tour.id]) or nil
 end
 local function PaintProgress()
@@ -437,7 +442,8 @@ local function PaintSteps()
 		-- (handing in a quest you are still busy with: it is on the way, but can't be done yet)
 		for _, coming in ipairs(tour and E.ComingAfter(stop, steps[i + 1]) or {}) do data[#data + 1] = { coming = coming } end
 	end
-	list.name:SetText(tour and tour.name or E.here.place.name)
+	local home = E.Home()
+	list.name:SetText((tour or home or E.here.place).name)
 	list.left:SetText(tour and not E.tourStops and "" or #steps == 0 and "Nothing to do now" or #steps == 1 and "1 step" or #steps .. " steps")
 	local top = BAR + PaintProgress()
 	local rows = ns.db.listFolded and 0 or math.min(#data, ns.db.listRows)
@@ -456,7 +462,12 @@ local function PaintSteps()
 	list.bags:SetShown(#bags > 0)
 	list.bags:SetPoint("BOTTOMLEFT", 0, list.out:IsShown() and OUT or 0)
 	list.bags.text:SetText("In your bags: " .. (#bags == 1 and "1 look" or #bags .. " looks") .. " to collect")
-	list:SetHeight(top + (rows > 0 and rows * ROW + 8 or 0) + (list.out:IsShown() and OUT or 0) + (#bags > 0 and OUT or 0))
+	-- you came here for one of the steps: this zone has its own
+	local also = home and not ns.db.listFolded and E.AlsoHere() or 0
+	list.there:SetShown(also > 0)
+	list.there:SetPoint("BOTTOMLEFT", 0, (list.out:IsShown() and OUT or 0) + (#bags > 0 and OUT or 0))
+	list.there.text:SetText("You're in " .. E.here.place.name .. ": " .. (also == 1 and "1 step here" or also .. " steps here"))
+	list:SetHeight(top + (rows > 0 and rows * ROW + 8 or 0) + (list.out:IsShown() and OUT or 0) + (#bags > 0 and OUT or 0) + (also > 0 and OUT or 0))
 	local number = at > 0 and tour and at or nil
 	if rows == 0 then list.at = nil return number end
 	list.steps:SetPoint("TOPLEFT", 4, -top - 2)
@@ -505,6 +516,8 @@ local function PaintBoxes()
 			local icon = ride.kind == "flight" and GOSSIP .. "TaxiGossipIcon" or ride.kind == "hearth" and "Interface\\Icons\\INV_Misc_Rune_01"
 			text = (icon and T.Inline(icon, 16) .. "  " or "") .. T.Hex(C.blue) .. A.rideText .. "|r" .. (text ~= "" and "\n" .. text or "")
 		end
+		local shop = ns.db.arrowText and ns.Auction.Line(stop)
+		if shop then text = text .. (text ~= "" and "\n" or "") .. T.Hex(C.dim) .. "Also at the auction house|r" .. shop end
 		Fill(list.main, stop, text, number)
 	else list.main.stop = nil list.main:Hide() end
 	for _, other in ipairs(E.Nearby()) do if not stop or other.key ~= stop.key then near[#near + 1] = other end end
@@ -687,6 +700,12 @@ local function Menu(owner, stop, fromList)
 		if stop then
 			if not E.IsTarget(stop) then root:CreateButton("Go here now", function() E.SetTarget(stop) end) end
 			root:CreateButton("Skip this step", function() E.Skip(stop) end)
+			local offer = ns.Auction.Offer(stop)
+			if #offer == 1 then root:CreateButton("I'll buy this one", function() ns.Auction.Buy(offer[1]) end)
+			elseif #offer > 1 then
+				local menu = root:CreateButton("I'll buy...")
+				for _, one in ipairs(offer) do menu:CreateButton(one.name, function() ns.Auction.Buy(one) end) end
+			end
 			root:CreateButton("Never show this step", function()
 				ns.Print(E.Instruction(stop) .. " is hidden. You can bring it back on the \"Hidden\" tab of /compass.")
 				E.Hide(stop)
@@ -700,6 +719,16 @@ local function Menu(owner, stop, fromList)
 		end
 		local skipped = E.LastSkipped()
 		if skipped then root:CreateButton("Back to skipped: " .. E.Instruction(skipped), E.UndoSkip) end
+		local bought = ns.Auction.Bought()
+		if #bought > 0 then
+			local menu = root:CreateButton("What you'll buy")
+			for _, item in ipairs(bought) do
+				menu:CreateCheckbox(item.name, function(id) return ns.Auction.IsBought(id) end, function(id)
+					ns.Auction.Mark(item, not ns.Auction.IsBought(id))
+					if MenuResponse then return MenuResponse.Refresh end
+				end, item.id)
+			end
+		end
 		if spot then root:CreateButton("Show on the map", function() ns.Map.Open(spot, E.Instruction(stop), E.Summary(stop)) end) end
 		root:CreateDivider()
 		Groups(root:CreateButton("Show in the steps"))
@@ -739,13 +768,18 @@ function A.Update()
 	local alone = ns.db.nearby
 	hud.title:SetText(E.Instruction(stop))
 	hud.title:SetShown(not alone)
-	hud.sub:SetPoint("TOPLEFT", 4, alone and -70 or -93)
-	hud.sub:SetPoint("TOPRIGHT", -4, alone and -70 or -93)
+	-- who the picture is of. (without the steps the line above says it)
+	local name = alone and E.Creature(stop) and (stop.who or stop.lead.who) or nil
+	hud.name:SetText(name or "")
+	hud.name:SetShown(name ~= nil)
+	local below = name and -89 or alone and -70 or -93
+	hud.sub:SetPoint("TOPLEFT", 4, below)
+	hud.sub:SetPoint("TOPRIGHT", -4, below)
 	local goods = alone and "" or WithReward(stop, GoodsText(stop))
 	hud.goods:SetText(goods)
-	hud.stretch(alone and -22 or goods ~= "" and (hud.goods:GetStringHeight() or 0) + 8 or 0)
+	hud.stretch(name and -3 or alone and -22 or goods ~= "" and (hud.goods:GetStringHeight() or 0) + 8 or 0)
 	-- (the frame keeps its size, so the arrow stays put; what is empty lets the mouse through and may leave the screen)
-	local side, under = alone and 80 or 0, alone and 22 or 0
+	local side, under = alone and 80 or 0, name and 3 or alone and 22 or 0
 	hud:SetHitRectInsets(side, side, 0, under)
 	hud:SetClampRectInsets(side, -side, 0, under)
 	Portrait(stop)
@@ -998,6 +1032,35 @@ function A.MakeList()
 		GameTooltip:Hide()
 	end)
 	list.bags:Hide()
+	-- and the zone you are in, while your steps are of another one
+	list.there = CreateFrame("Button", nil, list)
+	list.there:SetSize(WIDE, OUT)
+	list.there.text = T.Text(list.there, "GameFontHighlightSmall", C.text)
+	list.there.text:SetPoint("LEFT", EDGE, 2)
+	list.there.text:SetWidth(WIDE - 2 * EDGE)
+	list.there:RegisterForClicks("LeftButtonUp")
+	list.there:RegisterForDrag("LeftButton")
+	list.there:SetScript("OnDragStart", Drag)
+	list.there:SetScript("OnDragStop", Drop)
+	list.there:SetScript("OnClick", function()
+		GameTooltip:Hide()
+		E.SwitchHere()
+	end)
+	list.there:SetScript("OnEnter", function(self)
+		local home = E.Home()
+		T.Paint(self.text, C.accent)
+		if not home then return end
+		GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+		GameTooltip:SetText("Your steps are still those of " .. home.name)
+		GameTooltip:AddLine("One of them brought you here. After it you go on there.", 0.62, 0.65, 0.71, true)
+		GameTooltip:AddLine("Click to do " .. E.here.place.name .. " instead", 0.43, 0.46, 0.52, true)
+		GameTooltip:Show()
+	end)
+	list.there:SetScript("OnLeave", function(self)
+		T.Paint(self.text, C.text)
+		GameTooltip:Hide()
+	end)
+	list.there:Hide()
 	-- the boxes: your step as large as a title, with a gold edge, the others smaller
 	local function Box(main)
 		local box = CreateFrame("Button", nil, list)
@@ -1055,6 +1118,7 @@ ns.On("LOADED", function()
 	end
 	hud.title = Line("GameFontNormalLarge", -71)
 	hud.sub = Line("GameFontHighlight", -93)
+	hud.name = Line("GameFontNormal", -71)
 	-- what to get there, one per line, as far down as it needs
 	hud.goods = T.WorldText(hud, "GameFontHighlight", nil, "CENTER")
 	hud.goods:SetPoint("TOP", 0, -113)

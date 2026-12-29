@@ -30,7 +30,7 @@ end
 
 local function NextEntries()
 	local entries, away, later = {}, {}, {}
-	local best, guided = E.First(), (E.pinned or E.Tour()) and ns.db.arrow and E.target or nil
+	local best, guided = E.First(), (E.pinned or E.Tour() or E.Home()) and ns.db.arrow and E.target or nil
 	for _, stop in ipairs(E.stops or {}) do
 		if guided and E.IsTarget(stop) then guided = nil end
 		local match = Matches(E.Instruction(stop), E.Summary(stop))
@@ -39,7 +39,7 @@ local function NextEntries()
 		end
 		if match then
 			local group = ns.session.skipped[stop.key] and later or stop.away and away or entries
-			group[#group + 1] = { type = "stop", stop = stop, best = stop == best and W.search == "" and not E.Tour() }
+			group[#group + 1] = { type = "stop", stop = stop, best = stop == best and W.search == "" and not (E.Tour() or E.Home()) }
 		end
 	end
 	local here = #entries
@@ -58,7 +58,7 @@ local function NextEntries()
 	Add("Skipped for now", later)
 	-- what the arrow leads to is always in the list, also when it has nothing to do with this zone
 	if guided and W.search == "" then
-		table.insert(entries, 1, { type = "head", text = E.pinned and "You picked" or "Your route through " .. E.Tour().name })
+		table.insert(entries, 1, { type = "head", text = E.pinned and "You picked" or E.Tour() and "Your route through " .. E.Tour().name or "Your step for " .. E.Home().name })
 		table.insert(entries, 2, { type = "stop", stop = guided })
 		if here > 0 then table.insert(entries, 3, { type = "head", text = "In this zone" }) end
 	end
@@ -254,7 +254,7 @@ end
 -- A picture for a Thing: the item's own icon, and the game's "!" and "?" for quests
 local function Icon(texture, thing)
 	local quest = thing.kind == "quest" or thing.viaQuest and thing.status == "turnin"
-	if quest and thing.status == "turnin" then T.Art(texture, "QuestTurnin", "Interface\\GossipFrame\\ActiveQuestIcon")
+	if quest and (thing.status == "turnin" or thing.bring) then T.Art(texture, "QuestTurnin", "Interface\\GossipFrame\\ActiveQuestIcon")
 	elseif quest then T.Art(texture, "QuestNormal", "Interface\\GossipFrame\\AvailableQuestIcon")
 	else texture:SetTexture(E.Icon(thing.o)) end
 end

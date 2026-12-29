@@ -10,9 +10,11 @@ This is an independent addon. It is not made by the ATT team.
 
 ## What it does
 
-- **An arrow that leads you there:** which way, how far, and a picture of who to look for. With Shortest Path Forever it follows the way on foot, around mountains, water and walls. Next to it is the item a quest needs, one click to use it.
+- **An arrow that leads you there:** which way, how far, and a picture and the name of who to look for. With Shortest Path Forever it follows the way on foot, around mountains, water and walls. Next to it is the item a quest needs, one click to use it.
 - **Your steps on screen:** how far the zone is, and every step in order to scroll through. The order stays as shown unless another way is shorter, and where your quests get handed in later is already in it, in grey. Each has its own color and sign for what to do (turn in, kill a rare, buy, explore) and the icons of what you get.
 - **Looks in your bags:** what dropped is no longer a step, and Compass reminds you to equip it or sell it to a vendor for its look. At a vendor one button does that, after you have seen the list.
+- **Errands in other zones:** when a step leads you to another zone, your steps stay with the zone you came from. One click on the line below them switches to the zone you are in.
+- **Auction house:** right-click a step and choose "I'll buy this one", and it goes away until you have it. Your step says when players can sell you the item, and at the auction house you get a list of what your zone still needs. Compass only searches, you do the buying.
 - **What you can do right now:** in boxes above the steps: your step in full, and what else there is to do around it, with what is still missing and who has it. They stay put while you run around there.
 - **Guide me through this zone:** one area at a time: everything there, handed in, then on to the next. A quest with enemies all over the zone waits until you are done near them. A quest with a timer goes before everything else.
 - **Travel help:** when a step is far away, the arrow first leads you to the quickest flight, boat or zeppelin, or says when to use your Hearthstone.

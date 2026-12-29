@@ -157,11 +157,6 @@ local function Money(copper)
 	local ok, coins = pcall(text, copper)
 	return ok and coins or ("%d silver"):format(copper / 100)
 end
--- What it last went for at the auction house, when Auctionator knows
-local function Auction(link)
-	local ok, price = pcall(function() return Auctionator.API.v1.GetAuctionPriceByItemLink("ATT Compass", link) end)
-	return ok and ns.Num(price) or nil
-end
 local Paint
 local function Stop(message)
 	local count = selling and selling.count or 0
@@ -245,8 +240,6 @@ local function Make()
 			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 			GameTooltip:SetHyperlink(item.link)
 			GameTooltip:AddLine("Vendor: " .. Money(item.price), 1, 1, 1)
-			local auction = Auction(item.link)
-			if auction then GameTooltip:AddLine("Auction house: " .. Money(auction), 1, 1, 1) end
 			GameTooltip:Show()
 		end)
 		row:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -258,8 +251,7 @@ local function Make()
 		row.icon:SetTexture(E.Icon(item.o))
 		local colors = ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[item.quality]
 		row.name:SetText((colors and colors.hex or "") .. item.name .. (colors and colors.hex and "|r" or ""))
-		local auction = Auction(item.link)
-		row.price:SetText(auction and "auction " .. Money(auction) or Money(item.price))
+		row.price:SetText(Money(item.price))
 	end)
 	sheet.items:SetPoint("TOPLEFT", 8, -46)
 	sheet.items:SetWidth(WIDE - 34)

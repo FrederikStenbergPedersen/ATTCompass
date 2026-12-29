@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.17.0
+
+- When a step leads you to another zone, your steps stay with the zone you came from. Before, arriving in Orgrimmar for a step of the Barrens turned everything into steps for Orgrimmar, and the step you came for was gone. Afterwards you go on with the zone you were doing.
+- While you are there, a line below the steps says how much there is to do in that zone itself. Click it to do that zone instead.
+- Quests you never accept, but hand over items for, like "A Donation of Wool", now say so: "Bring items to", with what it takes and how much of it you carry. Before, they looked like a new quest to pick up. (Compass knows them from Questie, or as soon as you have talked to who takes the items.)
+- A route through a zone no longer leaves out its steps in other zones. They come after everything in the zone itself, or first when you are in that other zone already. Before, starting the route through the Barrens while in Orgrimmar dropped the steps you were in Orgrimmar for.
+- Flights no longer land you behind the mountains: crossing from one zone to the next counts as the detour it is, and with Shortest Path Forever installed Compass uses the real distance.
+- New: your step says when players can also sell you the item at the auction house. Right-click it and choose "I'll buy this one", and the step goes away until you have it, also after logging out. Changed your mind? Untick it under "What you'll buy" in the same menu, or in the list at the auction house.
+- New: at the auction house, a button lists everything your zone still needs that players can sell. Click one to search for it: Compass never buys anything. Your route stays the same, and it can all be switched off in the options.
+- The arrow also shows the name of who to look for, below the picture.
+- Festival quests and rewards are only steps while the festival is on, also when ALL THE THINGS is set to show them all year.
+- A quest that only leads you to another one is no longer a step when you already have that other one (The Spirits of Stonetalon).
+- A quest that needs an item from an earlier quest is only a step when you have that item (State Secrets).
+- The list of looks to sell at a vendor shows vendor prices only. Compass no longer uses Auctionator for anything.
+- A recipe or other item you already carry is no longer a step.
+
 ## 0.16.1
 
 - No more flights that take longer than riding straight there. Boarding and mounting up again now count in full, so a short flight after a long ride is no longer suggested.

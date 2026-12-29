@@ -32,8 +32,8 @@ local function Collect()
 	local report = E.here
 	if not (report and E.IsLeftOut("rare")) or report.place.instance then return end
 	for _, thing in ipairs(report.things) do
-		if thing.rare and thing.whoKind == "n" and thing.whoID and thing.status ~= "locked" and thing.status ~= "other" and not thing.leave
-			and ns.db.kinds[thing.kind] ~= false and not E.Hidden(thing) and not E.Collected(thing.o) and not ns.Bags.Has(thing.o) and E.InGroup(thing, report.place, "rare") then
+		if thing.rare and thing.whoKind == "n" and thing.whoID and thing.status ~= "locked" and thing.status ~= "other" and thing.status ~= "season" and thing.status ~= "item" and thing.status ~= "closed" and not thing.leave
+			and ns.db.kinds[thing.kind] ~= false and not E.Hidden(thing) and not E.Collected(thing.o) and not ns.Auction.Away(thing) and E.InGroup(thing, report.place, "rare") then
 			local rare = missing[thing.whoID]
 			if not rare then
 				rare = { id = thing.whoID, things = {}, points = thing.points }

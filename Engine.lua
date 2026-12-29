@@ -28,6 +28,9 @@ E.STATUS = {
 	level   = { order = 5, label = "Needs a higher level" },
 	points  = { order = 5.5, label = "Needs more Legacy points" },
 	rep     = { order = 6, label = "Needs reputation" },
+	item    = { order = 6.2, label = "Needs an item you don't have" },
+	season  = { order = 6.3, label = "Not in season" },
+	closed  = { order = 6.4, label = "Not offered now" },
 	other   = { order = 6.5, label = "Needs another character" },
 	progress = { order = 6.8, label = "Earned over time" },
 	dungeon = { order = 7, label = "Inside a dungeon or raid" },
@@ -291,6 +294,15 @@ function Q.OnlyItem(questID, one, many)
 	return false
 end
 -- What a quest will ask of you, before you have it
+-- Whether it knows the quest, but not what the quest log would say about it: then it never gets in there
+function Q.OnTheSpot(questID)
+	local db = QuestieModule("QuestieDB")
+	if not db then return false end
+	local ok, starts = pcall(db.QueryQuestSingle, questID, "startedBy")
+	if not ok or type(starts) ~= "table" then return false end
+	local fine, lines = pcall(db.QueryQuestSingle, questID, "objectivesText")
+	return fine and (type(lines) ~= "table" or lines[1] == nil)
+end
 function Q.Task(questID)
 	local db = QuestieModule("QuestieDB")
 	if not db then return nil end
@@ -904,11 +916,113 @@ ns.On("READY", function()
 end)
 
 -- status, reason for a quest
+E.Now = {}
+-- Why this can't be had today: it belongs to a festival that isn't on. ATT can be set to show those all year.
+-- nil when it can, or when the game's calendar has nothing to say.
+function E.Now.Season(o)
+	local events, id, depth = ns.att.Modules and ns.att.Modules.Events, nil, 0
+	while o and not id and depth < 25 do
+		id, o, depth = o.e, o.sourceParent or o.parent, depth + 1
+	end
+	if not (id and events and events.GetEventInformation) then return nil end
+	local known = E.Now[id]
+	if not known or GetTime() - known.at > 60 then
+		known = { at = GetTime() }
+		E.Now[id] = known
+		local ok, info = pcall(events.GetEventInformation, id)
+		local times = ok and type(info) == "table" and info.times
+		local today = C_DateAndTime and C_DateAndTime.GetCurrentCalendarTime and C_DateAndTime.GetCurrentCalendarTime()
+		if type(times) == "table" and times[1] and today then
+			-- (ATT's own list also counts the week before as active)
+			local moment, on, coming = time({ year = today.year, month = today.month, day = today.monthDay, hour = today.hour, min = today.minute }), false, nil
+			for _, one in ipairs(times) do
+				local from, to = one.start, one["end"]
+				if from and to then
+					if from <= moment and moment < to then on = true end
+					if from > moment and (not coming or from < coming) then coming = from end
+				end
+			end
+			if not on then
+				known.why = "Not in season: " .. (ns.Text(info.name) or "a festival") .. (coming and ", next from " .. date("%d %B", coming):gsub("^0", "") or "") .. "."
+			end
+		else
+			-- one of the few without dates in the calendar
+			local fine, active = pcall(events.GetEventActive, id)
+			if fine and active == false and events.GetEventCache then
+				local some, cache = pcall(events.GetEventCache)
+				for key in pairs(some and type(cache) == "table" and cache or {}) do
+					if type(key) == "number" then known.why = "Not in season: its festival is not on now." break end
+				end
+			end
+		end
+	end
+	return known.why
+end
+-- Quests that are no longer offered because of one in your log: the one this leads to, or another version of it
+function E.Now.Closed(quest)
+	for _, id in ipairs(quest.isBreadcrumb and quest.nextQuests or {}) do
+		if OnQuest(id) then return "It only leads to a quest you already have." end
+	end
+	for _, id in ipairs(quest.altQuests or {}) do if OnQuest(id) then return "You have another version of this quest." end end
+end
+-- Some quests ask for something an earlier quest gave you. Without it nobody offers them. { item, quest that gave it }
+E.Now.gave, E.Now.lacking = {}, {}
+function E.Now.Lacks(quest)
+	local list = E.Now.gave[quest.questID]
+	if not list then
+		list = {}
+		E.Now.gave[quest.questID] = list
+		local from = {}
+		local one, many = Before(quest)
+		for _, id in IDs(one, many) do
+			local source = FindQuest(id)
+			for _, child in ipairs(source and source.g or {}) do
+				if child.key ~= "objectiveID" and child.itemID then from[math.floor(child.itemID)] = source end
+			end
+		end
+		for _, child in ipairs(next(from) and quest.g or {}) do
+			for _, field in ipairs(child.key == "objectiveID" and { "providers", "cost" } or {}) do
+				for _, item in ipairs(type(child[field]) == "table" and child[field] or {}) do
+					if type(item) == "table" and item[1] == "i" and from[item[2]] then list[#list + 1] = { item[2], from[item[2]] } end
+				end
+			end
+		end
+	end
+	for _, item in ipairs(list) do
+		-- (in your bank counts: you can get it there)
+		local ok, count = pcall(function() return (C_Item and C_Item.GetItemCount or GetItemCount)(item[1], true) end)
+		if ok and ns.Num(count) == 0 then
+			E.Now.lacking[item[1]] = true
+			local name = C_Item and C_Item.GetItemNameByID and ns.Text(C_Item.GetItemNameByID(item[1]))
+			return "You need " .. (name or "the item") .. " for this, which you got from \"" .. (E.Name(item[2])) .. "\"."
+		end
+	end
+end
+-- (it turned up after all)
+ns.On("READY", function()
+	local eyes = CreateFrame("Frame")
+	pcall(eyes.RegisterEvent, eyes, "BAG_UPDATE_DELAYED")
+	eyes:SetScript("OnEvent", function()
+		for item in pairs(E.Now.lacking) do
+			local ok, count = pcall(function() return (C_Item and C_Item.GetItemCount or GetItemCount)(item, true) end)
+			if ok and (ns.Num(count) or 0) > 0 then
+				E.Now.lacking[item] = nil
+				ns.Changed(0.5)
+			end
+		end
+	end)
+end)
 function E.QuestStatus(quest)
 	local id = quest.questID
 	if OnQuest(id) then return ReadyToTurnIn(id) and "turnin" or "active" end
 	if quest.locked then return "locked", "You made a choice that closed this quest off." end
+	local closed = E.Now.Closed(quest)
+	if closed then return "closed", closed end
+	local season = E.Now.Season(quest)
+	if season then return "season", season end
 	if #E.Missing(quest) > 0 then return "blocked" end
+	local lacks = E.Now.Lacks(quest)
+	if lacks then return "item", lacks end
 	local level = LevelNeeded(quest)
 	if level > (ns.Num(UnitLevel("player")) or 1) then return "level", "Come back at level " .. level .. "." end
 	local points = LegacyNeeded(quest)
@@ -955,6 +1069,55 @@ local function UseProviders(thing, o)
 	end
 end
 
+-- Some quests are never accepted: you hand over the items and it is done (A Donation of Wool). What it takes, as a list of
+-- { id, need }, or nil for an ordinary quest. ATT knows what a quest costs, and Questie has nothing to say about the
+-- objectives of just these. What the game showed when you were there counts for more.
+function E.Bring(quest)
+	local id, items = quest.questID, {}
+	local seen = ns.db.onSpot[id]
+	if seen == false then return nil end
+	local function Add(cost)
+		for _, one in ipairs(type(cost) == "table" and cost or {}) do
+			if type(one) == "table" and one[1] == "i" and one[2] then items[#items + 1] = { id = one[2], need = one[3] or 1 } end
+		end
+	end
+	Add(quest.cost)
+	for _, child in ipairs(quest.g or {}) do if child.key == "objectiveID" then Add(child.cost) end end
+	if seen then return items end
+	if #items == 0 or not Q.OnTheSpot(id) then return nil end
+	return items
+end
+-- "Wool Cloth 12/60": what is in your bags of it
+function E.BringText(items)
+	local texts = {}
+	for _, item in ipairs(items) do
+		local count = C_Item and C_Item.GetItemCount or GetItemCount
+		local ok, have = pcall(function() return count(item.id) end)
+		have = ok and ns.Num(have) or 0
+		local name = C_Item and C_Item.GetItemNameByID and ns.Text(C_Item.GetItemNameByID(item.id)) or "an item"
+		texts[#texts + 1] = name .. " " .. math.min(have, item.need) .. "/" .. item.need
+	end
+	return table.concat(texts, ", ")
+end
+-- Whether there is only something to hand over at this stop, and no quest to accept
+function E.OnlyBring(stop)
+	for _, thing in ipairs(stop.things) do if not thing.bring then return false end end
+	return #stop.things > 0
+end
+ns.On("READY", function()
+	local eyes = CreateFrame("Frame")
+	for _, event in ipairs({ "QUEST_DETAIL", "QUEST_PROGRESS" }) do pcall(eyes.RegisterEvent, eyes, event) end
+	eyes:SetScript("OnEvent", function(_, event)
+		local id = GetQuestID and ns.Num(GetQuestID())
+		if not id or id == 0 or OnQuest(id) then return end
+		-- (asked for the items without being on the quest, or offered it after all)
+		local spot = event == "QUEST_PROGRESS"
+		local quest = FindQuest(id)
+		if not quest or (E.Bring(quest) ~= nil) == spot then return end
+		ns.db.onSpot[id] = spot
+		ns.Changed(0)
+	end)
+end)
 local PlaceQuest
 local function PlaceFromParents(thing, o)
 	local constants = ns.att.HeaderConstants or {}
@@ -1105,7 +1268,8 @@ PlaceQuest = function(thing, quest, depth, open)
 		end
 		return
 	end
-	thing.verb = thing.verb or "Pick up from"
+	thing.bring = E.Bring(quest)
+	thing.verb = thing.verb or thing.bring and "Bring items to" or "Pick up from"
 	local looted = (quest.qs or quest.qss) and (Q.OnlyItem(id, quest.qg, quest.qgs) or Q.OnlyItem(id, quest.cr, quest.crs))
 	if not looted then
 		for _, npc in IDs(quest.qg, quest.qgs) do
@@ -1367,6 +1531,11 @@ function E.Describe(o, seller)
 			thing.status, thing.reason = "other", OtherReason(lacks, quest and quest.questID)
 			return thing
 		end
+	end
+	-- what is only there during a festival
+	if thing.status ~= "active" and thing.status ~= "turnin" and thing.status ~= "locked" and thing.status ~= "season" then
+		local season = E.Now.Season(o)
+		if season then thing.status, thing.reason = "season", season end
 	end
 	if E.STATUS[thing.status].doable and not thing.points then
 		if thing.status == "ready" then
@@ -2004,6 +2173,10 @@ end
 -- (until Rares.lua is there: the game only finds a new file after a restart)
 ns.Rares = { Seen = function() return {} end, Around = function() return {} end }
 ns.Bags = { Has = function() return false end, List = function() return {} end, Stored = function() return {} end }
+ns.Auction = {
+	Line = function() return nil end, Offer = function() return {} end, Bought = function() return {} end,
+	Away = function(thing) return not thing.viaQuest and ns.Bags.Has(thing.o) end,
+}
 function E.InGroup(thing, place, group) return GroupOf(thing, place) == group end
 function E.IsLeftOut(group) return ns.char.leftOut[group] and true or false end
 function E.LeaveOut(group, out)
@@ -2057,8 +2230,8 @@ function E.Stops(report, from)
 		local inDungeon = report.place.instance and thing.status == "dungeon"
 		local usable = (E.STATUS[thing.status].doable and (thing.points or thing.status == "active" or thing.status == "turnin")) or inDungeon
 		usable = usable and not thing.leave and ns.db.kinds[thing.kind] ~= false and not E.Hidden(thing)
-		-- (you have it with you, only its look is not yours yet: see Bags.lua)
-		usable = usable and (thing.viaQuest or not ns.Bags.Has(thing.o))
+		-- (you have it with you already, or you are going to buy it: see Bags.lua and Auction.lua)
+		usable = usable and not ns.Auction.Away(thing)
 		local out = usable and LeftOut(thing, report.place)
 		if out then report.leftOut[out] = (report.leftOut[out] or 0) + 1
 		elseif usable then
@@ -3042,11 +3215,11 @@ E.tourStops = nil -- the steps of that zone, in walking order
 function E.Tour() return not (E.here and E.here.place.instance) and ns.char.tour or nil end
 -- Whether what we look at here is in walking order
 function E.OnTour() return E.here and ns.char.tour and ns.char.tour.id == E.here.place.id or false end
--- Only what can be walked to: the rest stays in the list
+-- Only what has a place: the rest stays in the list
 local function TourSteps(skippedToo)
 	local steps = {}
 	for _, stop in ipairs(E.tourStops or {}) do
-		if stop.points and (stop.timed or not stop.away) and (skippedToo or not Skipped(stop)) then steps[#steps + 1] = stop end
+		if stop.points and (skippedToo or not Skipped(stop)) then steps[#steps + 1] = stop end
 	end
 	return steps
 end
@@ -3064,8 +3237,91 @@ function E.StopTour()
 	if not E.pinned then E.target = nil end
 	ns.Changed(0)
 end
+---------------------------------------------------------------------------
+-- An errand: without a route the steps are those of the zone you are in. But when one of them leads you to another
+-- zone, they stay those of the first zone, until you are back there, choose this zone instead, or go somewhere else.
+---------------------------------------------------------------------------
+-- (one table: the game allows a file only so many names)
+-- stops, report: of the zone you came from. known: whether your step was looked up again after a /reload.
+-- last = { place, stops }: the zone before this one. out: how far your step was when it became your step
+local errand = { out = {} }
+E.riding = nil -- the step you were last led to by a flight, a boat or your Hearthstone
+function E.Home()
+	local home = ns.char.home
+	return home and not ns.char.tour and E.here and not E.here.place.instance and E.here.place.id ~= home.id and home or nil
+end
+function E.HomeReport() return E.Home() and errand.report or nil end
+function errand.Steps()
+	local steps = {}
+	for _, stop in ipairs(errand.stops or {}) do if not Skipped(stop) then steps[#steps + 1] = stop end end
+	return steps
+end
+function errand.Drop()
+	ns.char.home, errand.stops, errand.report, errand.empty = nil, nil, nil, nil
+end
+function errand.SetOut()
+	local target = E.target
+	if (target and target.key) ~= errand.out.key then errand.out = { key = target and target.key, distance = target and target.distance } end
+end
+-- Whether you went somewhere else than where your step leads. Not every way there is straight
+function errand.Strayed(place, me)
+	local target = E.target
+	if not (target and target.point) or PlaceOf(target.point[1]) == place.id then return false end
+	local distance = E.Distance(me, target.point)
+	local was = errand.out.key == target.key and errand.out.distance or target.distance
+	if not was then return false end
+	return not distance or distance > was * 1.5 + 300
+end
+-- The zone the steps are of while you are in this one, if that is another one. The second: whether you just came back
+function errand.For(place, me)
+	local home = ns.char.home
+	if home then
+		if home.id == place.id then errand.Drop() return nil, true end
+		if errand.last and errand.last.place.id ~= place.id and errand.Strayed(place, me) then errand.Drop() return nil end
+		return home
+	end
+	if not (errand.last and errand.last.place.id ~= place.id and E.target and ns.db.arrow) then return nil end
+	for _, stop in ipairs(errand.last.stops) do
+		if stop.key == E.target.key then
+			-- (or it is in that zone after all, but the flight or boat to it goes by here)
+			if not (stop.away or E.riding == stop.key) or errand.Strayed(place, me) then return nil end
+			local from = errand.last.place
+			ns.char.home = { id = from.id, map = from.map, name = from.name, key = stop.key }
+			return ns.char.home
+		end
+	end
+end
+-- What is in the zone you are in goes first here too, then what is closest
+function errand.Sort(id)
+	for _, stop in ipairs(errand.stops) do
+		stop.score = Score(stop) - (stop.away and stop.point and PlaceOf(stop.point[1]) == id and 100000 or 0)
+		-- (what you came for stays on top)
+		if ns.char.home and stop.key == ns.char.home.key and not stop.timed then stop.score = -AGAINST_CLOCK / 2 end
+	end
+	table.sort(errand.stops, ByScore)
+end
+-- Which zones to shop for: the one your steps are of, else the one you came from, and the one you are in
+function E.ShopFor()
+	local places, own = {}, E.Tour() or E.Home() or ns.char.before
+	if own and not (E.here and E.here.place.id == own.id) then places[1] = own end
+	if E.here then places[#places + 1] = E.here.place end
+	return places
+end
+function E.ReportOf(place)
+	if E.here and E.here.place.id == place.id then return E.here end
+	local home = E.Home()
+	return home and home.id == place.id and errand.report or E.reports[place.id]
+end
+-- How much there is to do in this zone itself
+function E.AlsoHere()
+	local own, count = {}, 0
+	for _, stop in ipairs(errand.stops or {}) do own[stop.key] = true end
+	for _, stop in ipairs(E.stops or {}) do if not (stop.away or own[stop.key] or Skipped(stop)) then count = count + 1 end end
+	return count
+end
 local function FirstStop()
 	if E.Tour() then return TourSteps()[1] end
+	if E.Home() then return errand.Steps()[1] end
 	for _, stop in ipairs(E.stops or {}) do
 		if not Skipped(stop) then return stop end
 	end
@@ -3084,16 +3340,22 @@ local CLEARLY_BETTER = 400
 local ChooseTarget
 function ChooseTarget(samePlace)
 	local old, first = E.target, FirstStop()
-	local tour = E.Tour()
+	local tour, home = E.Tour(), E.Home()
+	-- (after a /reload on the way)
+	if not old and home and home.key and not errand.known then
+		for _, stop in ipairs(errand.Steps()) do if stop.key == home.key then E.target, E.pinned, errand.known = stop, false, true return end end
+	end
+	errand.known = home ~= nil
 	if old then
 		local list = E.stops or {}
-		if tour then
-			list = TourSteps()
+		if tour or home then
+			list = tour and TourSteps() or errand.Steps()
 			if E.pinned then for _, stop in ipairs(E.stops or {}) do list[#list + 1] = stop end end
 		end
 		for _, stop in ipairs(list) do
-			if stop.key == old.key and not Skipped(stop) and (E.pinned or samePlace or tour) then
+			if stop.key == old.key and not Skipped(stop) and (E.pinned or samePlace or tour or home) then
 				if not E.pinned and first and tour then stop = first
+				elseif home and stop.key == home.key and not (first and first.timed) then -- (what you came for)
 				elseif not E.pinned and first then
 					local handIn = first.lead.status == "turnin" and stop.lead.status ~= "turnin"
 					if handIn or first.score < stop.score - CLEARLY_BETTER then stop = first end
@@ -3108,7 +3370,7 @@ function ChooseTarget(samePlace)
 			if old.seen and E.BeforeRare() then return ChooseTarget(samePlace) end
 			-- this step is done: move on to the next one towards what was asked for
 			local goal = old.goal
-			if goal and not E.Collected(goal.o) and (goal.viaQuest or not ns.Bags.Has(goal.o)) and not (goal.o.key == "questID" and Done(goal.o.questID)) then
+			if goal and not E.Collected(goal.o) and not ns.Auction.Away(goal) and not (goal.o.key == "questID" and Done(goal.o.questID)) then
 				local ok, thing = pcall(E.Describe, goal.o)
 				if ok and (thing.status == "blocked" or thing.status == "active" or thing.status == "turnin" or thing.points) then
 					E.target = E.StopFor(thing)
@@ -3119,6 +3381,7 @@ function ChooseTarget(samePlace)
 	end
 	E.pinned = false
 	E.target = first
+	if home then home.key = first and first.away and first.key or nil end
 end
 -- A rare that was there for a moment: afterwards you go on with what you were doing. True when there was something
 local beforeRare
@@ -3139,7 +3402,7 @@ function E.TargetDone(stop)
 	local thing = stop.lead
 	local quest = thing.viaQuest or (thing.o.key == "questID" and thing.o) or nil
 	if E.Collected(thing.o) then return true end
-	if not quest then return ns.Bags.Has(thing.o) end
+	if not quest then return ns.Auction.Away(thing) end
 	return Done(quest.questID) and not thing.helps or E.QuestStatus(quest) ~= thing.status
 end
 
@@ -3151,9 +3414,36 @@ local function Finished(old, report)
 	end
 	if #done > 0 then ns.Fire("DONE", done, report) end
 end
-local function Ordered(report, stops, from)
+-- 'here': the zone you are in. What this route has to do in another zone comes after all there is in the zone itself, but
+-- first of all while you are in that other zone: then you don't have to come back for it.
+local function Ordered(report, stops, from, here)
 	if not from then return stops end
-	return E.Route(report, stops, from, not E.pinned and E.target and E.target.key or nil)
+	local target = not E.pinned and E.target and E.target.key or nil
+	local route = E.Route(report, stops, from, target)
+	local now, own, later = {}, {}, {}
+	for _, stop in ipairs(route) do
+		if stop.away and not stop.timed and stop.points and not Skipped(stop) then
+			local near = stop.point and PlaceOf(stop.point[1]) == here
+			table.insert(near and now or later, stop)
+			stop.routed = true
+		else own[#own + 1] = stop end
+	end
+	local function Closest(a, b)
+		-- (the one you are going to stays the first)
+		if (a.key == target) ~= (b.key == target) then return a.key == target end
+		if (a.distance or 1e9) ~= (b.distance or 1e9) then return (a.distance or 1e9) < (b.distance or 1e9) end
+		return a.key < b.key
+	end
+	table.sort(now, Closest)
+	table.sort(later, Closest)
+	route = {}
+	-- (against the clock is against the clock)
+	for _, stop in ipairs(own) do if stop.timed then route[#route + 1] = stop end end
+	for _, stop in ipairs(now) do route[#route + 1] = stop end
+	for _, stop in ipairs(own) do if not stop.timed then route[#route + 1] = stop end end
+	for _, stop in ipairs(later) do route[#route + 1] = stop end
+	Number(route)
+	return route
 end
 local scanning, again
 function E.Refresh()
@@ -3164,12 +3454,14 @@ function E.Refresh()
 	ns.Job("here", function()
 		local place, tour, report = E.PlaceForMap(ns.att.CurrentMapID), ns.char.tour, nil
 		local me = E.PlayerWorld()
+		local home, back = nil, nil
+		if tour then errand.Drop() elseif place and not place.instance then home, back = errand.For(place, me) end
 		if place then
 			report = E.Scan(place)
 			AddFinishedQuests(report)
 			report.stops = E.Stops(report, me)
 			if tour and tour.id == place.id then
-				report.stops = Ordered(report, report.stops, me)
+				report.stops = Ordered(report, report.stops, me, place.id)
 				return { here = report, tour = tour, steps = report.stops }
 			end
 		end
@@ -3177,14 +3469,28 @@ function E.Refresh()
 		if tour and not (place and place.instance) then
 			local other = E.PlaceForMap(tour.map)
 			local scan = other and E.Scan(other)
-			if scan then AddFinishedQuests(scan, true) end
-			return { here = report, tour = tour, steps = scan and Ordered(scan, E.Stops(scan, me), me) or {} }
+			if scan then AddFinishedQuests(scan) end
+			return { here = report, tour = tour, scan = scan, steps = scan and Ordered(scan, E.Stops(scan, me), me, place and place.id) or {} }
 		end
-		return { here = report }
+		-- the steps are still those of the zone you came from
+		if home then
+			local other = E.PlaceForMap(home.map)
+			local scan = other and E.Scan(other)
+			if scan then
+				AddFinishedQuests(scan)
+				return { here = report, home = home, homeReport = scan, homeStops = E.Stops(scan, me) }
+			end
+		end
+		return { here = report, back = back }
 	end, function(result)
 		local report, tourDone = result.here, nil
 		if result.tour and result.tour == ns.char.tour then
 			E.tourStops = result.steps
+			-- (how far that zone is, also while you are somewhere else)
+			if result.scan then
+				result.scan.stops = result.steps
+				E.reports[result.scan.place.id] = result.scan
+			end
 			-- (looks twice before saying it's over: just after a quest the game can be behind)
 			if #TourSteps() > 0 then E.tourEmpty = nil
 			elseif not E.tourEmpty then
@@ -3200,10 +3506,24 @@ function E.Refresh()
 		local same = old and report and old.place.id == report.place.id or false
 		E.here = report or nil
 		E.stops = report and report.stops or {}
+		if result.home and result.home == ns.char.home then
+			errand.stops, errand.report = result.homeStops, result.homeReport
+			errand.Sort(report.place.id)
+			-- (looks twice, like a route does)
+			if #errand.stops > 0 then errand.empty = nil
+			elseif errand.empty then errand.Drop()
+			else errand.empty = true ns.Changed(2) end
+		end
+		if report and not report.place.instance and errand.last and errand.last.place.id ~= report.place.id then
+			local from = errand.last.place
+			ns.char.before = { id = from.id, map = from.map, name = from.name }
+		end
+		if report and not report.place.instance then errand.last = { place = report.place, stops = E.stops } end
 		if report then E.reports[report.place.id] = report end
 		if same and not old.stale then Finished(old, report) end
 		if tourDone then ns.Fire("TOURDONE", tourDone) end
-		ChooseTarget(same)
+		ChooseTarget(same or result.back)
+		errand.SetOut()
 		ns.Fire("UPDATED")
 		ns.Fire("TARGET")
 		if again then ns.Changed(0.1) end
@@ -3243,8 +3563,13 @@ function E.Follow()
 	for _, stop in ipairs(not E.OnTour() and E.tourStops or {}) do stop.point, stop.distance = E.Nearest(stop.points, me) end
 	-- (a route keeps its order until a step is done)
 	if not E.OnTour() then table.sort(E.stops, ByScore) end
+	if E.Home() and errand.stops then
+		for _, stop in ipairs(errand.stops) do stop.point, stop.distance = E.Nearest(stop.points, me) end
+		errand.Sort(report.place.id)
+	end
 	local before = E.target
 	ChooseTarget(true)
+	errand.SetOut()
 	if E.target ~= before then ns.Fire("TARGET") end
 	ns.Fire("MOVED")
 end
@@ -3362,6 +3687,7 @@ end
 function E.Upcoming()
 	local steps, at = {}, 0
 	if E.Tour() then steps = TourSteps()
+	elseif E.Home() then steps = errand.Steps()
 	else for _, stop in ipairs(E.stops or {}) do if not Skipped(stop) then steps[#steps + 1] = stop end end end
 	for index, stop in ipairs(steps) do
 		if at == 0 and E.IsTarget(stop) then at = index end
@@ -3457,14 +3783,23 @@ function E.HereLines(stop, all)
 	else
 		local title, names, turnins = E.Instruction(stop):lower(), {}, 0
 		for _, thing in ipairs(stop.things) do if thing.status == "turnin" then turnins = turnins + 1 end end
-		for _, good in ipairs(E.Goods(stop)) do if not title:find(good.name:lower(), 1, true) then names[#names + 1] = good.name end end
-		local label = turnins == #stop.things and "Hand in" or turnins > 0 and "Hand in and pick up" or lead.startItem and "Starts"
+		local bring, only = {}, E.OnlyBring(stop)
+		for _, good in ipairs(E.Goods(stop)) do
+			if good.bring then bring[#bring + 1] = good.name
+			elseif not title:find(good.name:lower(), 1, true) then names[#names + 1] = good.name end
+		end
+		if only then names, bring = bring, {} end
+		local label = only and "Hand over" or turnins == #stop.things and "Hand in" or turnins > 0 and "Hand in and pick up" or lead.startItem and "Starts"
 			or (lead.kind == "quest" or lead.viaQuest) and "Pick up" or lead.verb == "Buy from" and "Buy" or lead.verb == "Learn from" and "Learn"
 			or lead.verb == "Open" and "Can hold" or lead.verb == "Defeat" and (lead.rare and "Rare, can drop" or "Can drop") or nil
 		if #names > 0 then
 			-- never "and 1 more": then there is room for that one too
 			local count = #names <= 3 and #names or 2
 			lines[1] = { label = label and label .. ": " or nil, text = table.concat(names, ", ", 1, count) .. (#names > count and " and " .. (#names - count) .. " more" or "") }
+		end
+		if #bring > 0 then
+			local count = #bring <= 3 and #bring or 2
+			lines[#lines + 1] = { label = "Hand over: ", text = table.concat(bring, ", ", 1, count) .. (#bring > count and " and " .. (#bring - count) .. " more" or "") }
 		end
 	end
 	if not all and #lines > HERE_LINES + 1 then
@@ -3514,7 +3849,7 @@ function E.LastSkipped()
 	local order = ns.session.skipOrder or {}
 	for i = #order, 1, -1 do
 		if ns.session.skipped[order[i]] then
-			for _, list in ipairs({ E.tourStops or {}, E.stops or {} }) do
+			for _, list in ipairs({ E.tourStops or {}, E.Home() and errand.stops or {}, E.stops or {} }) do
 				for _, stop in ipairs(list) do if stop.key == order[i] then return stop end end
 			end
 		end
@@ -3581,15 +3916,24 @@ function E.Unhide(keys)
 	if not left then E.lastHidden = nil end
 	ns.Changed(0)
 end
+-- From the zone you came from to the one you are in
+function E.SwitchHere()
+	errand.Drop()
+	E.target, E.pinned = FirstStop(), false
+	ns.Fire("TARGET")
+	ns.Fire("UPDATED")
+	ns.Changed(0)
+end
 -- Back from a step picked by hand to what the arrow did before
 function E.Unpin()
-	if not E.Tour() then return E.StopGuiding() end
+	if not (E.Tour() or E.Home()) then return E.StopGuiding() end
 	E.target, E.pinned = FirstStop(), false
 	ns.Fire("TARGET")
 	ns.Changed(0)
 end
 -- Puts the arrow away and drops whatever it was pointing to
 function E.StopGuiding()
+	errand.Drop()
 	ns.char.tour, E.tourStops = nil, nil
 	E.target, E.pinned = nil, false
 	ns.db.arrow = false
@@ -3611,6 +3955,7 @@ function E.Instruction(stop)
 		return "Find " .. (name or "the item that starts the quest")
 	end
 	if lead.kind == "quest" or lead.viaQuest then
+		if E.OnlyBring(stop) then return "Bring items to " .. (who or "the quest giver") end
 		if not who then return "Pick up " .. (E.Name(lead.viaQuest or lead.o)) end
 		if lead.whoKind == "o" then return "Pick up a quest at " .. who end
 		return "Talk to " .. who
@@ -3635,6 +3980,7 @@ function E.Task(stop)
 		local name = C_Item and C_Item.GetItemNameByID and ns.Text(C_Item.GetItemNameByID(lead.startItem))
 		return "find", name or "the item that starts the quest"
 	end
+	if quest and E.OnlyBring(stop) then return "bring", who or (E.Name(lead.viaQuest or lead.o)) end
 	if quest then return "quest", who or (E.Name(lead.viaQuest or lead.o)) end
 	if lead.kind == "flight" then return "flight", who or (E.Name(lead.o)) end
 	if not who then return "find", (E.Name(lead.o)) end
@@ -3712,10 +4058,10 @@ end
 -- Exactly what to get or do there: { name, cost } each, for the arrow
 function E.Goods(stop)
 	local goods, seen = {}, {}
-	local function Add(name, cost)
+	local function Add(name, cost, bring)
 		if seen[name] then return end
 		seen[name] = true
-		goods[#goods + 1] = { name = name, cost = cost }
+		goods[#goods + 1] = { name = name, cost = cost, bring = bring }
 	end
 	-- a quest in progress: what is still missing for it
 	local lead = stop.lead
@@ -3731,7 +4077,8 @@ function E.Goods(stop)
 	end
 	for _, thing in ipairs(stop.things) do
 		local quest = thing.viaQuest or thing.kind == "quest" and thing.o
-		if quest then Add((E.Name(quest)))
+		if quest and thing.bring and #thing.bring > 0 then Add(E.BringText(thing.bring), nil, true)
+		elseif quest then Add((E.Name(quest)), nil, thing.bring and true)
 		elseif thing.kind ~= "explore" and thing.kind ~= "flight" then
 			local cost = thing.verb == "Buy from" and ns.Num(thing.o.cost)
 			Add((E.Name(thing.o)), cost and cost > 0 and cost or nil)
@@ -3757,8 +4104,10 @@ function E.Lines(stop, brief)
 		mixed = mixed or thing.status ~= "turnin"
 	end
 	local function Say(text, label, cost) lines[#lines + 1] = { text = text, label = label, cost = cost, dim = not label } end
+	local bring, only = {}, E.OnlyBring(stop)
 	for _, good in ipairs(E.Goods(stop)) do
-		if good.cost or not title:find(good.name:lower(), 1, true) then names[#names + 1] = good end
+		if good.bring and not only then bring[#bring + 1] = good.name
+		elseif good.cost or not title:find(good.name:lower(), 1, true) then names[#names + 1] = good end
 	end
 	local quest = lead.viaQuest or lead.kind == "quest" and lead.o or nil
 	local more = lead.several and " and others like it" or ""
@@ -3775,6 +4124,7 @@ function E.Lines(stop, brief)
 		label = "Starts the quest"
 		if not lead.whoID then Say("Nobody has recorded what has it. Look around this spot.") end
 		if #names == 0 then Say("Use it to start the quest.") end
+	elseif only then label = "Hand over"
 	elseif quest then label = "Pick up"
 	elseif lead.verb == "Buy from" then label = "Buy"
 	elseif lead.verb == "Learn from" then label = "Learn"
@@ -3783,10 +4133,12 @@ function E.Lines(stop, brief)
 	if not brief and #names > 0 then
 		-- never "and 1 more": then there is room for that one too
 		local count = #names <= MAX_NAMES + 1 and #names or MAX_NAMES
-		if label and #names > 1 then Say(label .. (quests > 1 and things == 0 and " " .. #names .. " quests:" or ":")) end
+		if label and #names > 1 then Say(label .. (quests > 1 and things == 0 and not only and #bring == 0 and " " .. #names .. " quests:" or ":")) end
 		for i = 1, count do Say(names[i].name, label and #names == 1 and label .. ": " or "", names[i].cost) end
 		if #names > count then Say("and " .. (#names - count) .. " more") end
 	end
+	if brief and only then for _, good in ipairs(names) do Say(good.name, "Hand over: ") end end
+	for _, text in ipairs(bring) do Say(text, "Hand over: ") end
 	if lead.status == "active" and lead.who and not title:find(lead.who:lower(), 1, true) then
 		local said = false
 		for _, good in ipairs(names) do said = said or good.name:lower():find(lead.who:lower(), 1, true) end
@@ -3851,7 +4203,12 @@ local LINES = {
 -- (a flight also costs the time to talk to the flight master and to mount up again. While you are in the air you can sit
 -- back, so that time weighs less than riding: a long flight wins a tie, a short one after a long ride doesn't)
 local FLY, BOARD_FLIGHT, BOARD_LINE, HEARTH = 1 / 26 * 0.75, 20, 200, 25
-local AROUND = 1.1 -- nobody rides in a straight line
+-- nobody rides in a straight line, and between two zones there are mostly mountains (measured on real ways)
+local AROUND, BORDER = 1.15, 2
+-- How many yards it is from one place to another, each with its zone when that is known
+local function Yards(a, b, distance)
+	return ns.Path and ns.Path.Between and ns.Path.Between(a.world, b.world) or distance * (a.zone and b.zone and a.zone ~= b.zone and BORDER or AROUND)
+end
 -- What a ride has to save. A boat may keep you waiting for longer than a flight master does
 local FAR, WORTH_IT, WORTH_FLIGHT = 110, 60, 15
 local HEARTH_WORTH = 120 -- it is only ready now and then: not for a short walk
@@ -3935,13 +4292,13 @@ local function FlightMasters()
 	local known = {}
 	for _, master in ipairs(masters) do
 		-- "saved" is this character: another one's flight paths are no use
-		if master.o.saved then known[#known + 1] = { world = master.world, flight = true, name = (E.Name(master.o)), point = master.point } end
+		if master.o.saved then known[#known + 1] = { zone = PlaceOf(master.point[1]), world = master.world, flight = true, name = (E.Name(master.o)), point = master.point } end
 	end
 	return known
 end
 -- The quickest way from one place in the world to a point: a list of rides, or nil when it's best to just walk there.
 -- Every ride has kind, from and to; from.world is where to board.
-local function Quickest(me, goal, WALK, inn, innName)
+local function Quickest(from, to, pace, inn, innName)
 	local nodes = FlightMasters()
 	local faction = UnitFactionGroup and UnitFactionGroup("player")
 	for _, line in ipairs(LINES) do
@@ -3952,7 +4309,7 @@ local function Quickest(me, goal, WALK, inn, innName)
 			nodes[#nodes + 1], nodes[#nodes + 2] = a, b
 		end
 	end
-	local start, finish = { world = me, time = 0 }, { world = goal }
+	local start, finish = { world = from.world, zone = from.zone, time = 0 }, { world = to.world, zone = to.zone }
 	if inn then
 		start.over = { name = innName, world = inn }
 		start.line, start.wait = "hearth", HEARTH
@@ -3972,7 +4329,7 @@ local function Quickest(me, goal, WALK, inn, innName)
 				local time, ride
 				if node.world[1] == here.world[1] then
 					local distance = math.sqrt((node.world[2] - here.world[2]) ^ 2 + (node.world[3] - here.world[3]) ^ 2)
-					time = distance * WALK
+					time = Yards(here, node, distance) * pace
 					if here.flight and node.flight and distance * FLY + BOARD_FLIGHT < time then time, ride = distance * FLY + BOARD_FLIGHT, "flight" end
 				end
 				local wait = here.wait or BOARD_LINE
@@ -3986,7 +4343,8 @@ local function Quickest(me, goal, WALK, inn, innName)
 	if not finish.time then return nil end
 	local rides, node = {}, finish
 	while node.from do
-		if node.ride then table.insert(rides, 1, { kind = node.ride, from = node.from, to = node }) end
+		if node.ride then table.insert(rides, 1, { kind = node.ride, from = node.from, to = node })
+		elseif ns.Path and ns.Path.Between then ns.Path.Between(node.from.world, node.world, true) end
 		node = node.from
 	end
 	return finish.time, rides
@@ -3995,16 +4353,20 @@ end
 function E.Journey(me, point, going)
 	local goal = me and point and E.World(point)
 	if not goal then return nil end
-	local straight, walk = E.Distance(me, point), AROUND / Speed()
-	if straight and straight * walk < FAR then return nil end
-	local time, rides = Quickest(me, goal, walk)
+	local pace, distance = 1 / Speed(), E.Distance(me, point)
+	local from, to = { world = me, zone = E.here and not E.here.place.instance and E.here.place.id or nil }, { world = goal, zone = PlaceOf(point[1]) or nil }
+	-- how long it takes without any ride
+	local straight = distance and Yards(from, to, distance) * pace
+	if straight and straight < FAR then return nil end
+	if straight and ns.Path and ns.Path.Between then ns.Path.Between(me, goal, true) end
+	local time, rides = Quickest(from, to, pace)
 	local worth = going and 0 or WORTH_FLIGHT
 	for _, ride in ipairs(not going and rides or {}) do if ride.kind ~= "flight" then worth = WORTH_IT end end
-	if time and straight and straight * walk - time < worth then time, rides = straight * walk, {} end
+	if time and straight and straight - time < worth then time, rides = straight, {} end
 	local name, inn = nil, nil
 	if ns.db.hearth and HearthReady() then name, inn = E.Inn() end
 	if inn and StaysThere(me, inn, goal) then
-		local quick, way = Quickest(me, goal, walk, inn, name)
+		local quick, way = Quickest(from, to, pace, inn, name)
 		if quick and way[1] and way[1].kind == "hearth" and (not time or time - quick >= HEARTH_WORTH) then rides = way end
 	end
 	return rides and rides[1] and rides or nil

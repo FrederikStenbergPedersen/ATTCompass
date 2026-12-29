@@ -107,7 +107,7 @@ end
 ---------------------------------------------------------------------------
 local DEFAULTS = {
 	arrow = true, model = true, arrowText = true, task = true, hints = true, travel = true, hearth = true, path = true, questItem = true, nearby = true, arrowScale = 1, listScale = 1, listRows = 6, listFolded = false,
-	progress = true, bagLooks = true, mapPins = true, routeLine = false, minimap = { hide = false }, sayDone = true, scale = 1,
+	progress = true, bagLooks = true, auction = true, mapPins = true, routeLine = false, minimap = { hide = false }, sayDone = true, scale = 1,
 	kinds = { quest = true, explore = true, flight = true, look = true, recipe = true, special = true, reputation = true, achievement = true, title = true, other = true },
 }
 local function Defaults(target, source)
@@ -204,11 +204,13 @@ events:SetScript("OnEvent", function(_, event, arg)
 		Defaults(ns.db, DEFAULTS)
 		ns.db.again, ns.db.mapLine, ns.char.own, ns.char.onlyNew = nil, nil, nil, nil -- (choices of test versions)
 		ns.char.hidden = ns.char.hidden or {}
+		ns.char.buying = ns.char.buying or {} -- { [itemID] = { id, name, need, place } }, see Auction.lua
 		ns.char.leftOut = ns.char.leftOut or {} -- { [group] = true }, see E.GROUPS
 		ns.char.side, ns.db.lookAhead = nil, nil -- (from test versions)
 		if ns.char.tour then ns.char.tour.done = nil end
 		ns.db.progressScale, ns.db.progressPoint = nil, nil -- (the bar is part of the steps now)
 		ns.db.sides = ns.db.sides or {} -- [NPC] = "Alliance" or "Horde", as seen in the game
+		ns.db.onSpot = ns.db.onSpot or {} -- [quest] = whether you hand something over without accepting it, as seen in the game
 		ns.db.sold = ns.db.sold or {} -- [NPC] = { [item] = whether it is for sale there }, where that differs from what Questie says
 		ns.db.soldAt = ns.db.soldAt or {} -- [NPC] = { map, x, y }, when nobody else knows where it is
 		local ok, hooked = pcall(HookATT)
@@ -256,6 +258,7 @@ local OPTIONS = {
 	{ "task", "Say what a quest will ask of you", "For a quest you are about to take: also shows what it is about. Needs Questie.", "arrowText" },
 	{ "hints", "Show hints from ALL THE THINGS", "For your step: what ATT adds about how to find or do something, when it has a hint.", "arrowText" },
 	{ "bagLooks", "Remind me of looks in my bags", "Something dropped, but you don't have its look yet: a line below the steps says so, and at a vendor there is a button to sell it for its look. Off: what you carry still doesn't come back as a step." },
+	{ "auction", "Say what the auction house has", "For your step: when other players can sell you the item too. Right-click it and choose \"I'll buy this one\", and it goes away until you have it. At the auction house there is a list of what your zone still needs. Compass never buys anything." },
 	{ "head", "Maps" },
 	{ "mapPins", "Show steps on the world map", "Every step of \"What's next\". Click one to be guided there." },
 	{ "routeLine", "Draw the route on the world map", "A gold line from step to step. Only while you follow a route: start one with \"Guide me through this zone\" in the window.", "mapPins" },

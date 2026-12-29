@@ -215,6 +215,43 @@ function Next()
 		end
 	end
 end
+-- One way by itself, for choosing between riding and flying: yards on foot, or nil when that isn't known.
+-- ask: find out, for the next time
+local ways, line, asking, pauseUntil = {}, {}, nil, 0
+local function AskNext()
+	local find = Measure()
+	if asking and GetTime() - asking.at < 20 or GetTime() < pauseUntil then return end
+	local one = table.remove(line, 1)
+	if not one or not find then line = {} return end
+	local start, goal = Place(one.a), Place(one.b)
+	if not (start and goal) then ways[one.key] = false return AskNext() end
+	asking, one.at = one, GetTime()
+	-- (false: no way found, so nobody knows)
+	local function Answer(yards, why)
+		if asking ~= one then return end
+		asking = nil
+		if WAIT[why] or why == "nodata" then
+			line, pauseUntil = {}, GetTime() + (why == "nodata" and 300 or SOON)
+			return
+		end
+		local far = type(yards) == "table" and tonumber(yards[1])
+		ways[one.key] = far and math.max(far, Away(one.a, one.b)) or false
+		C_Timer.After(0.05, AskNext)
+	end
+	local ok, cancel, reason = pcall(find, ROUTE .. "Ride", start, { goal }, Answer)
+	if not ok then ns.lastError = tostring(cancel) end
+	if not (ok and cancel) then Answer(nil, ok and reason or nil) end
+end
+function P.Between(a, b, ask)
+	if a[1] ~= b[1] or not ns.db.path then return nil end
+	local key = Cell(a) .. ":" .. Cell(b)
+	local known = ways[key]
+	if known ~= nil or not ask or not Measure() then return known or nil end
+	for _, one in ipairs(line) do if one.key == key then return nil end end
+	if asking and asking.key == key and GetTime() - asking.at < 20 then return nil end
+	if #line < 8 then line[#line + 1] = { a = a, b = b, key = key } end
+	AskNext()
+end
 -- Which places a route is about, the most important first
 function P.Learn(spots)
 	if not (ns.db.path and Measure()) or GetTime() < rest then return end
