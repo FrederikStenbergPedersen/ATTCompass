@@ -297,6 +297,26 @@ function Q.Before(questID)
 	end
 	if known then return known.list, known.need end
 end
+-- Which quest one only leads to, and which ones it is another version of. ATT has some of these, Questie others
+Q.LEADS = { [91734] = 3517, [91735] = 3517, [91737] = 3517 } -- (known by neither: Remote Contact, to Stealing Knowledge)
+local linkCache = {}
+function Q.Links(questID)
+	local known = linkCache[questID]
+	if known then return known end
+	known = { others = {} }
+	local db = QuestieModule("QuestieDB")
+	if db then
+		local ok, to = pcall(db.QueryQuestSingle, questID, "breadcrumbForQuestId")
+		if ok and type(to) == "number" and to > 0 then known.to = to end
+		local fine, others = pcall(db.QueryQuestSingle, questID, "exclusiveTo")
+		for _, id in pairs(fine and type(others) == "table" and others or {}) do
+			if type(id) == "number" and id > 0 and id ~= questID then known.others[#known.others + 1] = id end
+		end
+		linkCache[questID] = known
+	end
+	known.to = known.to or Q.LEADS[questID]
+	return known
+end
 -- Whether only an item starts a quest, and ATT's NPC is who takes it when it is done (one, many: what ATT names)
 function Q.OnlyItem(questID, one, many)
 	local db = QuestieModule("QuestieDB")
@@ -548,7 +568,7 @@ function E.Missing(quest)
 			local source = FindQuest(id)
 			-- breadcrumbs are optional, and one this character can never take isn't in the way
 			if source and not source.isBreadcrumb and not source.locked and not source.altcollected
-				and ns.att.CurrentCharacterFilters(source) then
+				and ns.att.CurrentCharacterFilters(source) and not E.Now.Past(source) then
 				missing[#missing + 1] = source
 			end
 		end
@@ -1009,6 +1029,28 @@ function E.Now.Closed(quest)
 		if OnQuest(id) then return "It only leads to a quest you already have." end
 	end
 	for _, id in ipairs(quest.altQuests or {}) do if OnQuest(id) then return "You have another version of this quest." end end
+	local links = Q.Links(quest.questID)
+	if links.to and OnQuest(links.to) then return "It only leads to a quest you already have." end
+	for _, id in ipairs(links.others) do if OnQuest(id) then return "You have another version of this quest." end end
+end
+-- The same for one you did: this character can never take it any more. (the game marks many of these done by itself, not all)
+function E.Now.Past(quest)
+	if Done(quest.questID) then return nil end
+	local links = Q.Links(quest.questID)
+	local function Leads(id)
+		if not Done(id) then return nil end
+		local ok, name = pcall(function() return E.Name(FindQuest(id)) end)
+		return "It only leads to " .. (ok and name and "\"" .. name .. "\"" or "another quest") .. ", which you already did."
+	end
+	if links.to then
+		local why = Leads(links.to)
+		if why then return why end
+	end
+	for _, id in ipairs(quest.isBreadcrumb and quest.nextQuests or {}) do
+		local why = Leads(id)
+		if why then return why end
+	end
+	for _, id in ipairs(links.others) do if Done(id) then return "You already did another version of this quest." end end
 end
 -- Some quests ask for something an earlier quest gave you. Without it nobody offers them. { item, quest that gave it }
 E.Now.gave, E.Now.lacking = {}, {}
@@ -1137,6 +1179,8 @@ function E.QuestStatus(quest)
 	local id = quest.questID
 	if OnQuest(id) then return ReadyToTurnIn(id) and "turnin" or "active" end
 	if quest.locked then return "locked", "You made a choice that closed this quest off." end
+	local past = E.Now.Past(quest)
+	if past then return "locked", past end
 	local closed = E.Now.Closed(quest)
 	if closed then return "closed", closed end
 	local season = E.Now.Season(quest)
@@ -2046,7 +2090,7 @@ local BETTER = E.STATUS
 -- Whether this can no longer be had by this character: it was a reward of a finished quest, or a choice closed it off.
 -- The same answer as E.Describe gives with "locked", but cheap enough to ask for every Thing there is.
 local function Missed(o)
-	if o.key == "questID" then return o.locked and not OnQuest(o.questID) and true or false end
+	if o.key == "questID" then return not OnQuest(o.questID) and (o.locked or E.Now.Past(o)) and true or false end
 	if o.key ~= "explorationID" and o.key ~= "flightpathID" and not EARNED[Kind(o)] then
 		local parent, depth = o.sourceParent or o.parent, 0
 		while parent and depth < 25 do

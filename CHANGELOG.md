@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.18.1
+
+- Quests that only lead you to another quest are no longer steps once you have done that other quest, like Remote Contact after Stealing Knowledge. Nobody offers them any more. The same when you did another version of the quest. They no longer count as missing for this character either. For your whole account they still do, because another character can do them. In the lists they say why.
+
 ## 0.18.0
 
 - Running out of gold? You can now leave out "Appearances from vendors", in the same menu as rares and PvP. Recipes and other things vendors sell stay, and the numbers don't change.
