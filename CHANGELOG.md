@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.19.0
+
+- A rare you still need something from no longer shows up silently: you hear a sound, and a large message at the top of the screen says which one it is and what you're missing from it. Once each time, and also when rares are in your steps. Each has its own switch in the options.
+- That rare has a box of its own above your steps, with its portrait in the silver dragon frame. /compass testrare shows it all without a rare.
+- A quest from another zone that you hand in where your route is, like one from Orgrimmar for Ak'Zeloth in The Barrens, now has its place in the order. Before, it jumped to the top as soon as you got there, however far away it was.
+- Quests that need an item from a small side quest, like The Demon Seed with its Flawed Power Stone, now take you to where you use it as soon as you have it, and first if it runs out. Before, the arrow kept sending you back to pick it up. If it expires or is used up, you are sent to get a new one.
+- Your step has a small button that opens its quest: the text, the objectives and the rewards. For any other step, right-click it. Only for quests that are in your log.
+- Steps outside the zone of your route are now a real route as well: one zone at a time, the shortest way around. Before, they were only sorted by distance from where you stood, so the list went back and forth between zones.
+
 ## 0.18.1
 
 - Quests that only lead you to another quest are no longer steps once you have done that other quest, like Remote Contact after Stealing Knowledge. Nobody offers them any more. The same when you did another version of the quest. They no longer count as missing for this character either. For your whole account they still do, because another character can do them. In the lists they say why.

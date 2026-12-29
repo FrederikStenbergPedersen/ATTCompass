@@ -458,13 +458,45 @@ local function ReadyToTurnIn(id)
 	return check and check(id) and true or E.Now.OnlyTalk(id)
 end
 local function Failed(id) return C_QuestLog.IsFailed and C_QuestLog.IsFailed(id) and true or false end
--- Quests against the clock: how many seconds are left, or nil
+-- How long an item in your bags lasts, in seconds. The game only says so in its tooltip: "Duration: 30 min"
+E.Now.carried, E.Now.lasts = {}, {} -- { [quest] = item to use for it }, { [item] = { read at, seconds or false } }
+E.Now.UNITS = { ITEM_DURATION_SEC = 1, ITEM_DURATION_MIN = 60, ITEM_DURATION_HOURS = 3600, ITEM_DURATION_DAYS = 86400 }
+function E.Now.Lasts(item)
+	local known, now = E.Now.lasts[item], GetTime()
+	if not known or now - known[1] > 30 then
+		known = { now, false }
+		E.Now.lasts[item] = known
+		pcall(function()
+			for bag = 0, 4 do
+				for slot = 1, C_Container.GetContainerNumSlots(bag) do
+					if C_Container.GetContainerItemID(bag, slot) == item then
+						for _, line in ipairs(C_TooltipInfo.GetBagItem(bag, slot).lines) do
+							local text = ns.Text(line.leftText)
+							for name, unit in pairs(text and E.Now.UNITS or {}) do
+								-- (one or many: "|4day:days;")
+								for _, form in ipairs(_G[name] and { "%1", "%2" } or {}) do
+									local shape = _G[name]:gsub("|4(.-):(.-);", form):gsub("%%d", "\1"):gsub("%p", "%%%0"):gsub("\1", "(%%d+)")
+									local count = tonumber((text:match("^" .. shape .. "$")))
+									if count then known[2] = count * unit return end
+								end
+							end
+						end
+					end
+				end
+			end
+		end)
+	end
+	local left = known[2] and known[2] - (now - known[1])
+	return left and left > 0 and left or nil
+end
+-- Quests against the clock: how many seconds are left, or nil. Also when what you carry for it runs out
 function E.TimeLeft(id)
 	local ok, timers = pcall(function() return C_QuestLog.GetQuestTimers and C_QuestLog.GetQuestTimers() end)
 	for _, timer in ipairs(ok and type(timers) == "table" and timers or {}) do
 		local left = ns.Num(timer.questID) == id and ns.Num(timer.questTimer)
 		if left and left > 0 then return left end
 	end
+	return E.Now.carried[id] and E.Now.Lasts(E.Now.carried[id])
 end
 local function Done(id) return ns.att.IsQuestFlaggedCompleted(id) and true or false end
 -- Two goals: this character having everything it can get, and the account having everything. ATT can count what another
@@ -1613,13 +1645,39 @@ end
 -- Some quests need something that only another quest gives: an antidote from someone who wants poison for it first. ATT
 -- keeps such a quest inside the one that needs it. The step is then that quest, wherever it is: one to hand in goes
 -- before one you are on, and that before a new one.
-local function Helper(quest, finished, depth)
+-- (one that gives something to use somewhere, not to collect, is over once you have it with you: the game only ticks the
+-- objective off when it was used. Used up or expired: then you need it again)
+function Q.HasFrom(objective, asked)
+	if asked and asked.type == "item" then return false end
+	for _, provider in ipairs(objective.providers or {}) do
+		if provider[1] == "i" then
+			local ok, count = pcall(function() return (C_Item and C_Item.GetItemCount or GetItemCount)(provider[2]) end)
+			count = ok and ns.Num(count)
+			if count then
+				-- (look again when it arrives or runs out)
+				local known = E.Now.watched[provider[2]] or { needs = {} }
+				E.Now.watched[provider[2]] = known
+				known.have, known.needs[1] = count, true
+				local quest = objective.questID
+				if count > 0 then
+					E.Now.carried[quest or 0] = provider[2]
+					return true
+				end
+				if E.Now.carried[quest or 0] == provider[2] then E.Now.carried[quest or 0] = nil end
+				E.Now.lasts[provider[2]] = nil
+			end
+		end
+	end
+	return false
+end
+local function Helper(quest, finished, depth, objectives)
 	if depth >= 3 then return nil end
 	local best
 	for _, other in ipairs(quest.g or {}) do
 		local helps = false
 		for _, child in ipairs(other.key == "questID" and other.g or {}) do
 			helps = helps or child.key == "objectiveID" and child.questID == quest.questID and not finished[child.objectiveID]
+				and not Q.HasFrom(child, objectives and objectives[child.objectiveID])
 		end
 		if helps and (OnQuest(other.questID) or other.repeatable or not Done(other.questID)) and ns.att.CurrentCharacterFilters(other) then
 			local chain = E.Chain(other)
@@ -1672,7 +1730,7 @@ PlaceQuest = function(thing, quest, depth, open)
 			return
 		end
 		local place = ObjectivePlace(quest, finished)
-		local step = not place and Helper(quest, finished, depth or 0)
+		local step = not place and Helper(quest, finished, depth or 0, ok and objectives)
 		if step then
 			for key, value in pairs(step) do thing[key] = value end
 			thing.helps = quest
@@ -2727,8 +2785,12 @@ function E.Stops(report, from)
 		-- (a dungeon only has a position for its entrance: no use once inside)
 		if report.place.instance then stop.points = nil end
 		stop.point, stop.distance = E.Nearest(stop.points, from)
-		-- some quests of a zone start somewhere else, and a finished one can belong anywhere
-		stop.away = not report.place.instance and (stop.lead.elsewhere or stop.point and PlaceOf(stop.point[1]) ~= report.place.id) and true or false
+		-- some quests of a zone start somewhere else, and a finished one can belong anywhere. What counts is where you have to
+		-- go: a quest from Orgrimmar that you hand in here is part of the way here, not an errand that goes before it
+		stop.away = false
+		if not report.place.instance then
+			if stop.point then stop.away = PlaceOf(stop.point[1]) ~= report.place.id else stop.away = stop.lead.elsewhere and true or false end
+		end
 		stop.place = report.place
 		for _, thing in ipairs(not report.place.instance and stop.points and stop.things or {}) do
 			for _, quest in ipairs({ thing.helps or false, thing.viaQuest or false, thing.o.key == "questID" and thing.o or false }) do
@@ -4030,6 +4092,102 @@ local function Finished(old, report)
 	end
 	if #done > 0 then ns.Fire("DONE", done, report) end
 end
+-- The way past steps outside the zone of the route: one zone at a time, and as short as it gets. first: the step you are
+-- going to, it stays the first. The way it was before stays too, unless there is a shorter one.
+errand.kept = {} -- { [which] = keys in order }
+function errand.Around(stops, start, first, which)
+	local seq, lost, ids, world = {}, {}, {}, {}
+	for _, stop in ipairs(stops) do
+		local spot = stop.point and E.World(stop.point)
+		if spot then
+			ids[stop], world[stop] = PlaceOf(stop.point[1]), spot
+			seq[#seq + 1] = stop
+		else lost[#lost + 1] = stop end
+	end
+	table.sort(seq, function(a, b) return a.key < b.key end)
+	table.sort(lost, function(a, b) return a.key < b.key end)
+	if start then world[0] = start end
+	-- (another continent is further than anything, and so is leaving a zone and coming back to it)
+	local function Cost(a, b)
+		local one, two = world[a], world[b]
+		if not (one and two) then return 0 end
+		local far = one[1] ~= two[1] and 1e7 or math.sqrt((one[2] - two[2]) ^ 2 + (one[3] - two[3]) ^ 2)
+		return far + (a ~= 0 and ids[a] ~= ids[b] and 1e6 or 0)
+	end
+	local function Length(list)
+		local sum, at = 0, 0
+		for _, stop in ipairs(list) do sum, at = sum + Cost(at, stop), stop end
+		return sum
+	end
+	local fixed = 0
+	for index, stop in ipairs(seq) do
+		if stop.key == first then
+			table.remove(seq, index)
+			table.insert(seq, 1, stop)
+			fixed = 1
+			break
+		end
+	end
+	local rank, old = {}, {}
+	for index, key in ipairs(errand.kept[which] or {}) do rank[key] = index end
+	for index, stop in ipairs(seq) do old[index] = stop end
+	table.sort(old, function(a, b)
+		if fixed == 1 and (a.key == first) ~= (b.key == first) then return a.key == first end
+		if (rank[a.key] or 1e9) ~= (rank[b.key] or 1e9) then return (rank[a.key] or 1e9) < (rank[b.key] or 1e9) end
+		return a.key < b.key
+	end)
+	-- always the closest one, then turn parts around and move them for as long as that makes it shorter
+	for index = fixed + 1, #seq do
+		local at, best = seq[index - 1] or 0, index
+		for other = index + 1, #seq do if Cost(at, seq[other]) < Cost(at, seq[best]) then best = other end end
+		seq[index], seq[best] = seq[best], seq[index]
+	end
+	local function Better(list)
+		local better, rounds = true, 0
+		while better and rounds < 40 do
+			better, rounds = false, rounds + 1
+			for i = fixed + 1, #list do
+				ns.Breathe()
+				for j = i, #list do
+					local before, after = list[i - 1] or 0, list[j + 1]
+					local cut = Cost(before, list[i]) + (after and Cost(list[j], after) or 0)
+					if j > i and Cost(before, list[j]) + (after and Cost(list[i], after) or 0) < cut - 0.5 then
+						local a, b = i, j
+						while a < b do list[a], list[b], a, b = list[b], list[a], a + 1, b - 1 end
+						better = true
+					else
+						-- (the part from i to j to between k and k + 1)
+						local saved = cut - (after and Cost(before, after) or 0)
+						for k = fixed, #list do
+							if k < i - 1 or k > j then
+								local left, right = list[k] or 0, list[k + 1]
+								local added = Cost(left, list[i]) + (right and Cost(list[j], right) - Cost(left, right) or 0)
+								if added < saved - 0.5 then
+									local part = {}
+									for _ = i, j do part[#part + 1] = table.remove(list, i) end
+									local to = k < i and k or k - #part
+									for index, stop in ipairs(part) do table.insert(list, to + index, stop) end
+									better = true
+									break
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+		return list
+	end
+	Better(seq)
+	-- (one that is new has no place of its own yet)
+	for _, stop in ipairs(old) do if not rank[stop.key] then old = Better(old) break end end
+	if #old > 0 and Length(old) <= Length(seq) + 1 then seq = old end
+	local keys = {}
+	for index, stop in ipairs(seq) do keys[index] = stop.key end
+	errand.kept[which] = keys
+	for _, stop in ipairs(lost) do seq[#seq + 1] = stop end
+	return seq
+end
 -- 'here': the zone you are in. What this route has to do in another zone comes after all there is in the zone itself, but
 -- first of all while you are in that other zone: then you don't have to come back for it.
 local function Ordered(report, stops, from, here)
@@ -4044,14 +4202,11 @@ local function Ordered(report, stops, from, here)
 			stop.routed = true
 		else own[#own + 1] = stop end
 	end
-	local function Closest(a, b)
-		-- (the one you are going to stays the first)
-		if (a.key == target) ~= (b.key == target) then return a.key == target end
-		if (a.distance or 1e9) ~= (b.distance or 1e9) then return (a.distance or 1e9) < (b.distance or 1e9) end
-		return a.key < b.key
-	end
-	table.sort(now, Closest)
-	table.sort(later, Closest)
+	now = errand.Around(now, from, target, "now")
+	-- (from where the route through the zone itself ends)
+	local last = from
+	for _, stop in ipairs(own) do if stop.routed and stop.point and not Skipped(stop) then last = E.World(stop.point) or last end end
+	later = errand.Around(later, last, target, "later")
 	route = {}
 	-- (against the clock is against the clock)
 	for _, stop in ipairs(own) do if stop.timed then route[#route + 1] = stop end end

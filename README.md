@@ -1,8 +1,8 @@
 # All The Things Companion - ATT Compass
 
-A simple "what do I do next?" window and arrow for **WoW Forever**, on top of [ALL THE THINGS](https://www.curseforge.com/wow/addons/all-the-things).
+**A completionist's guide for WoW Forever.** ATT Compass shows what you still miss and leads you to it with an arrow, zone by zone, until your character or your whole account is 100% complete. It works on top of [ALL THE THINGS](https://www.curseforge.com/wow/addons/all-the-things).
 
-ALL THE THINGS (ATT) knows everything there is to collect. ATT Compass turns that into the next step: who to talk to, where they are, and what you get there.
+ALL THE THINGS (ATT) knows what there is to collect: quests, appearances (transmog), recipes, mounts, pets, reputations, achievements, flight paths and exploration. ATT Compass turns that into the next step: who to talk to, where they are, and what you get there.
 
 **ATT is required.** Compass reads its data live, so new items and quests show up when ATT is updated.
 
@@ -10,9 +10,10 @@ This is an independent addon. It is not made by the ATT team.
 
 ## What it does
 
-- **An arrow that leads you there:** which way, how far, and a picture and the name of who to look for. With Shortest Path Forever it follows the way on foot, around mountains, water and walls. Next to it is the item a quest needs, one click to use it.
+- **An arrow that leads you there:** which way, how far, and a picture and the name of who to look for. With Shortest Path Forever it follows the way on foot, around mountains, water and walls. Next to it is the item a quest needs, one click to use it. A small button on your step opens its quest.
 - **Your steps on screen:** how far the zone is, and every step in order to scroll through. The order stays as shown unless another way is shorter, and where your quests get handed in later is already in it, in grey. Each has its own color and sign for what to do (turn in, kill a rare, buy, explore) and the icons of what you get.
 - **Looks in your bags:** what dropped is no longer a step, and Compass reminds you to equip it or sell it to a vendor for its look. At a vendor one button does that, after you have seen the list.
+- **Never miss a rare:** when one you still need something from is near, you hear a sound, a large message says which one, and it gets its own box with its portrait. Click it to target and mark it. No sound or message for the ones you are done with.
 - **Find who you are looking for:** click the picture next to the arrow, or press a key, to target them and put a mark above their head once they are in range.
 - **Errands in other zones:** when a step leads you to another zone, your steps stay with the zone you came from, and what is close by there comes first, so you don't have to come back for it. One click on the line below them switches to the zone you are in.
 - **Auction house:** what you have to hand over is a step of its own first: buy it when you are in a city with an auction house, collect it from the mailbox, then hand it in. For anything else that can be traded, right-click a step and choose "I'll buy this one", and it goes away until you have it. Your step says when players can sell you the item, and at the auction house you get a list of what your zone still needs. Compass only searches, you do the buying.
@@ -21,7 +22,7 @@ This is an independent addon. It is not made by the ATT team.
 - **Travel help:** when a step is far away, the arrow first leads you to the quickest flight, boat or zeppelin, or says when to use your Hearthstone.
 - **Your goal:** finish everything on this character, or everything on your account. The arrow, the route, the lists and the bars follow it. For your account it also shows which of your characters can do what is left.
 - **The whole game:** lists of everything here, in all zones and dungeons, with what is done and what is still missing, and a search through all of it.
-- **Your way:** skip or hide any step and bring it back later, leave out rares, PvP, Waylaid Crates, dungeon quests or appearances from vendors as a whole (rares you leave out are still pointed out when you are close to one you need, and a click targets and marks them), see your steps on the world map, and choose in the options what is on your screen.
+- **Your way:** skip or hide any step and bring it back later, leave out rares, PvP, Waylaid Crates, dungeon quests or appearances from vendors as a whole (rares you leave out are still pointed out), see your steps on the world map, and choose in the options what is on your screen.
 
 ## Even better with
 
@@ -43,6 +44,7 @@ A welcome window shows you once what they add and whether you have them. You fin
 | `/compass arrow` | Show or hide the arrow |
 | `/compass steps` | Show or hide the steps |
 | `/compass stop` | Stop guiding |
+| `/compass testrare` | Show the alert for rares, without a rare |
 | `/compass scale 1.1` | Resize the window, arrow and steps |
 | `/compass unhide` | Bring back everything you hid |
 | `/compass reset` | Bring back hidden steps and reset the positions on screen |

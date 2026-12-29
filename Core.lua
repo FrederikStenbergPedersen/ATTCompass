@@ -107,7 +107,7 @@ end
 ---------------------------------------------------------------------------
 local DEFAULTS = {
 	arrow = true, model = true, arrowText = true, task = true, hints = true, travel = true, hearth = true, path = true, questItem = true, nearby = true, arrowScale = 1, listScale = 1, listRows = 6, listFolded = false,
-	progress = true, bagLooks = true, auction = true, mapPins = true, routeLine = false, minimap = { hide = false }, sayDone = true, scale = 1,
+	progress = true, bagLooks = true, auction = true, rareSound = true, rareMessage = true, mapPins = true, routeLine = false, minimap = { hide = false }, sayDone = true, scale = 1,
 	kinds = { quest = true, explore = true, flight = true, look = true, recipe = true, special = true, reputation = true, achievement = true, title = true, other = true },
 }
 local function Defaults(target, source)
@@ -263,6 +263,9 @@ local OPTIONS = {
 	{ "hints", "Show hints from ALL THE THINGS", "For your step: what ATT adds about how to find or do something, when it has a hint.", "arrowText" },
 	{ "bagLooks", "Remind me of looks in my bags", "Something dropped, but you don't have its look yet: a line below the steps says so, and at a vendor there is a button to sell it for its look. Off: what you carry still doesn't come back as a step." },
 	{ "auction", "Use the auction house", "What a step wants you to hand over is a step of its own first: buy it at the auction house, when you are in a city that has one. For other steps: says when other players can sell you the item too. Right-click it and choose \"I'll buy this one\", and it goes away until you have it. At the auction house there is a list of what your zone still needs. Compass never buys anything." },
+	{ "head", "Rares" },
+	{ "rareSound", "Play a sound when a rare is near", "Once each time, and only for rares you still need something from. To hear and see it, type /compass testrare." },
+	{ "rareMessage", "Show a message when a rare is near", "Large, at the top of the screen, and it fades by itself. It says which rare it is, and what you are missing from it." },
 	{ "head", "Maps" },
 	{ "mapPins", "Show steps on the world map", "Every step of \"What's next\". Click one to be guided there." },
 	{ "routeLine", "Draw the route on the world map", "A gold line from step to step. Only while you follow a route: start one with \"Guide me through this zone\" in the window.", "mapPins" },
@@ -389,6 +392,8 @@ SlashCmdList.ATTCOMPASS = function(message)
 		if ns.char.tour then E.StopTour() ns.Print("Stopped the route.")
 		elseif E.here and not E.here.place.instance then E.StartTour(E.here.place) ns.Print("Guiding you through " .. E.here.place.name .. ".")
 		else ns.Print("There is no route to follow here.") end
+	elseif command == "testrare" then
+		ns.Rares.Test()
 	elseif command == "unhide" then
 		ns.Engine.Unhide()
 		ns.Print("Everything you hid is back.")
@@ -408,7 +413,7 @@ SlashCmdList.ATTCOMPASS = function(message)
 			stop and stop.point and table.concat(stop.point, " ") or "none", stop and stop.distance and ns.Theme.Yards(stop.distance) or "none",
 			me and "known" or "unknown", ns.Num(GetPlayerFacing and GetPlayerFacing()) and "known" or "unknown"))
 	elseif command == "help" then
-		ns.Print("/compass - open the window; /compass options - all options; /compass addons - addons that make Compass better; /compass route - start or stop the route through this zone; /compass stop - stop guiding; /compass unhide - bring back everything you hid; /compass arrow - show or hide the arrow; /compass steps - show or hide the steps; /compass scale 1.1 - resize; /compass reset - undo hidden steps and moved windows; /compass debug - show errors")
+		ns.Print("/compass - open the window; /compass options - all options; /compass addons - addons that make Compass better; /compass route - start or stop the route through this zone; /compass stop - stop guiding; /compass unhide - bring back everything you hid; /compass arrow - show or hide the arrow; /compass steps - show or hide the steps; /compass scale 1.1 - resize; /compass reset - undo hidden steps and moved windows; /compass testrare - try the alert for rares; /compass debug - show errors")
 	else
 		ATTCompass_Toggle()
 	end

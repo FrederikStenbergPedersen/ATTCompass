@@ -492,14 +492,143 @@ local function WithReward(stop, text)
 	if not reward then return text end
 	return RewardIcons(stop, 16) .. "  " .. T.Hex(C.text) .. reward .. "|r" .. (text ~= "" and "\n" .. text or "")
 end
+-- A rare that is really there looks like nothing else in the panel: its portrait, in the silver dragon the game puts around
+-- rares, and a silver edge
+local FACE, DRAGON = 40, "UI-HUD-UnitFrame-Target-PortraitOn-Boss-Rare-Silver"
+-- (measured in this version of the game: where the middle of its coil is, from the top right corner of the art, and how large
+-- a part of the art goes with this portrait. And how far it all reaches around the middle of the portrait)
+local COIL_X, COIL_Y, PART = 54.2, 48.4, FACE * 1.1 / 58
+local FACE_X, FACE_Y, FACE_RIGHT, FACE_TALL = 33, 35, 76, 58
+local SILVER = { 0.78, 0.8, 0.84 }
+local function MakeDress(box)
+	local dress = CreateFrame("Frame", nil, box)
+	dress:SetAllPoints()
+	T.Edges(dress, 1, SILVER)
+	local function Round(size, layer)
+		local texture = dress:CreateTexture(nil, layer)
+		texture:SetSize(size, size)
+		pcall(function()
+			local mask = dress:CreateMaskTexture()
+			mask:SetTexture("Interface\\CharacterFrame\\TempPortraitAlphaMask", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+			mask:SetAllPoints(texture)
+			texture:AddMaskTexture(mask)
+		end)
+		return texture
+	end
+	dress.ring = Round(FACE + 4, "BORDER")
+	dress.ring:SetColorTexture(SILVER[1], SILVER[2], SILVER[3], 1)
+	dress.face = Round(FACE, "ARTWORK")
+	dress.face:SetPoint("CENTER", dress, "TOPLEFT", FACE_X, -FACE_Y)
+	dress.ring:SetPoint("CENTER", dress.face)
+	local info = C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo(DRAGON)
+	if info and info.width and info.height then
+		dress.dragon = dress:CreateTexture(nil, "OVERLAY")
+		dress.dragon:SetAtlas(DRAGON)
+		dress.dragon:SetSize(info.width * PART, info.height * PART)
+		dress.dragon:SetPoint("TOPRIGHT", dress.face, "CENTER", COIL_X * PART, COIL_Y * PART)
+	end
+	-- (lights up twice when it shows up, so your eye goes there)
+	dress.light = dress:CreateTexture(nil, "OVERLAY", nil, 7)
+	dress.light:SetAllPoints()
+	dress.light:SetColorTexture(SILVER[1], SILVER[2], SILVER[3], 1)
+	dress.light:SetAlpha(0)
+	pcall(function()
+		dress.blink = dress.light:CreateAnimationGroup()
+		for turn = 1, 4 do
+			local fade = dress.blink:CreateAnimation("Alpha")
+			local on = turn % 2 == 1
+			fade:SetFromAlpha(on and 0 or 0.35)
+			fade:SetToAlpha(on and 0.35 or 0)
+			fade:SetDuration(on and 0.2 or 0.6)
+			fade:SetOrder(turn)
+		end
+	end)
+	box.dress = dress
+end
+-- Its portrait. false when the game can't draw it (yet: the first time it has to look it up)
+local function Face(texture, id)
+	if not (id and SetPortraitTextureFromCreatureDisplayID) then return false end
+	local ok, display = pcall(function() return ns.att.NPCDisplayIDFromID[id] end)
+	return ok and display and pcall(SetPortraitTextureFromCreatureDisplayID, texture, display) or false
+end
+local function Dress(box, stop)
+	local rare = stop.seen or false
+	if rare and not box.dress then MakeDress(box) end
+	local dress = box.dress
+	if not dress then return end
+	if rare and (box.dressed ~= stop.lead.whoID or not dress.known) then
+		box.dressed, dress.known = stop.lead.whoID, Face(dress.face, stop.lead.whoID)
+	end
+	dress:SetShown(rare)
+	local face = rare and dress.known or false
+	dress.face:SetShown(face)
+	dress.ring:SetShown(face)
+	if dress.dragon then dress.dragon:SetShown(face) end
+	box.icon:SetShown(not face)
+	box.inset = face and FACE_RIGHT or box.plain
+	box.text:SetPoint("TOPLEFT", box.inset, -EDGE)
+	box.lines:SetWidth(WIDE - box.inset - EDGE)
+	if rare and stop.flash then
+		stop.flash = nil
+		if dress.blink then dress.blink:Stop() dress.blink:Play() end
+	end
+	return face
+end
+-- The quests of a step that are in your quest log: also the one a side quest is for
+function A.Quests(stop)
+	local quests, known = {}, {}
+	for _, thing in ipairs(stop and stop.things or {}) do
+		for _, quest in ipairs({ thing.helps or false, thing.viaQuest or false, thing.o.key == "questID" and thing.o or false }) do
+			local index = quest and not known[quest.questID] and E.LogIndex(quest.questID)
+			if index and index > 0 then
+				known[quest.questID] = true
+				quests[#quests + 1] = quest
+			end
+		end
+	end
+	return quests
+end
+-- The game's own window with the text, objectives and rewards of one quest. Not the quest log beside the world map: a map
+-- that an addon opened that way blocks its own markers in later fights.
+function A.OpenQuest(quest)
+	GameTooltip:Hide()
+	if InCombatLockdown() then return ns.Print("You can open the quest after the fight.") end
+	if InputUtil and InputUtil.IsGamepadUIEnabled and InputUtil.IsGamepadUIEnabled() then return ns.Print("With a controller, open your quest log yourself.") end
+	local ok = QuestUtil and QuestUtil.OpenQuestDetails and QuestLogPopupDetailFrame and pcall(QuestUtil.OpenQuestDetails, quest.questID)
+	if not ok and QuestLogPopupDetailFrame_Show then ok = pcall(QuestLogPopupDetailFrame_Show, E.LogIndex(quest.questID)) end
+	if not ok and QuestMapFrame_OpenToQuestDetails then ok = pcall(QuestMapFrame_OpenToQuestDetails, quest.questID) end
+	if not ok then ns.Print("This quest can't be opened from here. It is in your quest log.") end
+end
+local function QuestMenu(root, quests)
+	if #quests == 1 then root:CreateButton("Open in quest log", function() A.OpenQuest(quests[1]) end)
+	elseif #quests > 1 then
+		local menu = root:CreateButton("Open in quest log")
+		for _, quest in ipairs(quests) do menu:CreateButton((E.Name(quest)), function() A.OpenQuest(quest) end) end
+	end
+end
+local function QuestClick(self)
+	local quests = A.Quests(self:GetParent().stop)
+	if #quests < 2 or not (MenuUtil and MenuUtil.CreateContextMenu) then return quests[1] and A.OpenQuest(quests[1]) end
+	GameTooltip:Hide()
+	MenuUtil.CreateContextMenu(self, function(_, root)
+		root:CreateTitle("Open in quest log")
+		for _, quest in ipairs(quests) do root:CreateButton((E.Name(quest)), function() A.OpenQuest(quest) end) end
+	end)
+end
 local function Fill(box, stop, text, number, away)
 	text = WithReward(stop, text)
+	local face = Dress(box, stop)
 	if stop.seen and ns.Rares.Macro(stop) then
 		local hint = InCombatLockdown() and "You can target it here after the fight" or stop.far and "Too far away to target. Click again when you are closer" or "Click to target it and mark it with a skull"
 		text = text .. (text ~= "" and "\n" or "") .. T.Hex(C.accent) .. hint .. "|r"
 	end
 	box.stop = stop
 	PaintTask(box.icon, box.text, stop)
+	if stop.seen then box.text:SetText(T.Hex(C.orange) .. "Rare nearby|r  " .. (stop.mob or stop.who or "")) end
+	-- (in the corner below the number of the step)
+	local open = box.quest and #A.Quests(stop) > 0
+	if box.quest then box.quest:SetShown(open or false) end
+	box.lines:SetWidth(WIDE - box.inset - EDGE - (open and 26 or 0))
 	box.lines:SetText(text)
 	box.lines:SetShown(text ~= "")
 	box.number:SetText(away or number and "Step " .. number or "")
@@ -507,14 +636,17 @@ local function Fill(box, stop, text, number, away)
 	local tall = math.max(14, box.text:GetStringHeight() or 0)
 	box.lines:SetPoint("TOPLEFT", box.inset, -EDGE - tall - 3)
 	if text ~= "" then tall = tall + 3 + (box.lines:GetStringHeight() or 0) end
-	box:SetHeight(math.max(tall, box.icon:GetHeight()) + 2 * EDGE)
+	box:SetHeight(math.max(tall, face and FACE_TALL or box.icon:GetHeight(), open and 40 or 0) + 2 * EDGE)
 	box:Show()
 end
 local number
 local function PaintBoxes()
-	local stop, near = E.target, {}
+	local stop, near, there = E.target, {}, {}
 	-- a rare that is really there goes before the rest: it won't be there for long
-	for _, rare in ipairs(ns.Rares.Seen()) do if not E.IsTarget(rare) then near[#near + 1] = rare end end
+	for _, rare in ipairs(ns.Rares.Seen()) do
+		there[rare.lead.whoID or 0] = true
+		if not E.IsTarget(rare) then near[#near + 1] = rare end
+	end
 	if stop and ns.db.arrow then
 		local text, ride = StepText(stop), A.rideText and A.ride
 		if ride then
@@ -525,7 +657,11 @@ local function PaintBoxes()
 		if shop then text = text .. (text ~= "" and "\n" or "") .. T.Hex(C.dim) .. "Also at the auction house|r" .. shop end
 		Fill(list.main, stop, text, number)
 	else list.main.stop = nil list.main:Hide() end
-	for _, other in ipairs(E.Nearby()) do if not stop or other.key ~= stop.key then near[#near + 1] = other end end
+	for _, other in ipairs(E.Nearby()) do
+		-- (not a second time as the step it was before)
+		local same = other.lead.rare and other.lead.verb == "Defeat" and there[other.lead.whoID or 0]
+		if not same and (not stop or other.key ~= stop.key) then near[#near + 1] = other end
+	end
 	-- never "and 1 more": then there is room for that one too
 	local count = #near <= NEAR + 1 and #near or NEAR
 	for i, box in ipairs(list.near) do
@@ -809,6 +945,7 @@ local function Menu(owner, stop, fromList)
 		root:CreateTitle(stop and E.Instruction(stop) or "Steps")
 		if stop then
 			if not E.IsTarget(stop) then root:CreateButton("Go here now", function() E.SetTarget(stop) end) end
+			QuestMenu(root, A.Quests(stop))
 			root:CreateButton("Skip this step", function() E.Skip(stop) end)
 			-- (when Compass did not notice it)
 			if stop.shop == "shop" then root:CreateButton("I've bought this", function() ns.Auction.Paid(stop) end) end
@@ -1178,6 +1315,7 @@ function A.MakeList()
 		local box = CreateFrame("Button", nil, list)
 		local size = main and 24 or 18
 		box.inset = EDGE + size + 8
+		box.plain = box.inset
 		box:SetWidth(WIDE)
 		T.Box(box, main and C.accent)
 		Clickable(box)
@@ -1195,6 +1333,11 @@ function A.MakeList()
 		box.main = main
 		box.number = T.Text(box, "GameFontHighlightSmall", C.dim, "RIGHT")
 		box.number:SetPoint("TOPRIGHT", -EDGE, -EDGE - 2)
+		if main then
+			box.quest = T.IconButton(box, 18, "questlog-tab-icon-quest", "Interface\\Icons\\INV_Misc_Note_01", "Open in quest log", QuestClick)
+			box.quest:SetPoint("BOTTOMRIGHT", -EDGE + 3, EDGE - 3)
+			box.quest:Hide()
+		end
 		box:Hide()
 		return box
 	end
@@ -1287,6 +1430,37 @@ ns.On("SCALE", function()
 	A.PlaceItem()
 end)
 ns.On("TARGET", A.Update)
+
+---------------------------------------------------------------------------
+-- A rare is near: as large as the name of a zone you enter, in the same letters, and it fades by itself
+---------------------------------------------------------------------------
+ns.On("LOADED", function()
+	local call = CreateFrame("Frame", nil, UIParent)
+	call:SetSize(760, 84)
+	call:SetFrameStrata("HIGH")
+	call:SetPoint("TOP", 0, -150)
+	call:Hide()
+	T.Shade(call, 0)
+	call.title = T.WorldText(call, ZoneTextFont and "ZoneTextFont" or "GameFontNormalHuge", C.accent, "CENTER")
+	call.title:SetPoint("TOPLEFT", 0, -10)
+	call.title:SetPoint("TOPRIGHT", 0, -10)
+	call.sub = T.WorldText(call, "GameFontNormalHuge", C.text, "CENTER")
+	call.sub:SetPoint("BOTTOMLEFT", 0, 12)
+	call.sub:SetPoint("BOTTOMRIGHT", 0, 12)
+	local STAYS, age = 7, 0
+	call:SetScript("OnUpdate", function(self, elapsed)
+		age = age + elapsed
+		if age > STAYS then self:Hide() else self:SetAlpha(math.max(0, math.min(1, age * 5, STAYS - age))) end
+	end)
+	A.call = call
+	function A.Call(title, sub)
+		call.title:SetText(title)
+		call.sub:SetText(sub)
+		age = 0
+		call:SetAlpha(0)
+		call:Show()
+	end
+end)
 
 ---------------------------------------------------------------------------
 -- "Done": a line above the arrow that fades by itself
