@@ -27,6 +27,7 @@ E.STATUS = {
 	blocked = { order = 4, label = "Needs another quest first" },
 	level   = { order = 5, label = "Needs a higher level" },
 	skill   = { order = 5.2, label = "Needs a higher profession skill" },
+	money   = { order = 5.3, label = "Costs more than you have" },
 	points  = { order = 5.5, label = "Needs more Legacy points" },
 	rep     = { order = 6, label = "Needs reputation" },
 	item    = { order = 6.2, label = "Needs an item you don't have" },
@@ -1163,6 +1164,82 @@ ns.On("READY", function()
 		end
 	end)
 end)
+-- What a vendor asks for something, in copper. Exactly once you had that window open, before that from what the item is
+-- worth: vendors ask five times that for armor and weapons and four times for the rest. A good standing takes off up to a
+-- tenth, so that is left out: better to go there and be short of a little than to miss what you could have had.
+E.Now.prices, E.Now.waiting, E.Now.sums = {}, {}, {} -- { [item] = copper }, items the game still looks up, amounts asked for
+function E.Now.Price(o)
+	local item = ns.Num(o.itemID)
+	item = item and math.floor(item)
+	if type(o.cost) == "table" then return nil end
+	if not item or E.Now.prices[item] or ns.Num(o.cost) then return item and E.Now.prices[item] or ns.Num(o.cost) end
+	local ok, name, _, _, _, _, _, _, _, _, _, worth, class = pcall(C_Item and C_Item.GetItemInfo or GetItemInfo, item)
+	if ok and not name and E.Now.waiting[item] == nil then E.Now.waiting[item] = true end
+	worth, class = ok and ns.Num(worth), ok and ns.Num(class)
+	if not worth or worth <= 0 then return nil end
+	return math.floor(worth * ((class == 2 or class == 4) and 5 or 4) * 0.9), true
+end
+-- What you can't pay for at these stops is no step now. Of several things at one vendor the cheapest go first.
+function E.Now.Afford(stops)
+	local money
+	pcall(function() money = ns.Num(GetMoney()) end)
+	E.Now.sums = {}
+	if not money then return end
+	for index = #stops, 1, -1 do
+		local stop, goods = stops[index], {}
+		for _, thing in ipairs(stop.things) do
+			local price, about = nil, nil
+			if thing.verb == "Buy from" and thing.status == "ready" and not thing.viaQuest then price, about = E.Now.Price(thing.o) end
+			if price and price > 0 then goods[#goods + 1] = { thing = thing, price = price, about = about } end
+		end
+		table.sort(goods, function(a, b) if a.price ~= b.price then return a.price < b.price end return a.thing.key < b.thing.key end)
+		local sum, short = 0, false
+		for _, good in ipairs(goods) do
+			sum = sum + good.price
+			E.Now.sums[sum] = true
+			if sum > money then
+				local text = C_CurrencyInfo and C_CurrencyInfo.GetCoinTextureString or GetCoinTextureString
+				local ok, costs = pcall(function() return text(good.price) end)
+				good.thing.status, short = "money", true
+				good.thing.reason = "You don't have enough money for this" .. (ok and ns.Text(costs) and ". It costs " .. (good.about and "about " or "") .. costs or "") .. "."
+			end
+		end
+		if short then
+			local left, lead = {}, nil
+			for _, thing in ipairs(stop.things) do
+				if thing.status ~= "money" then
+					left[#left + 1] = thing
+					if thing == stop.lead or not lead then lead = thing end
+				end
+			end
+			stop.things, stop.lead = left, lead
+			if #left == 0 then table.remove(stops, index) end
+		end
+	end
+end
+ns.On("READY", function()
+	local eyes = CreateFrame("Frame")
+	for _, event in ipairs({ "PLAYER_MONEY", "GET_ITEM_INFO_RECEIVED" }) do pcall(eyes.RegisterEvent, eyes, event) end
+	local had
+	pcall(function() had = ns.Num(GetMoney()) end)
+	eyes:SetScript("OnEvent", function(_, event, item)
+		if event == "GET_ITEM_INFO_RECEIVED" then
+			item = ns.Num(item)
+			if item and E.Now.waiting[item] then
+				E.Now.waiting[item] = false
+				ns.Debounce("prices", 1, function() ns.Changed(0) end)
+			end
+			return
+		end
+		-- (only when it makes a difference: not with every copper you loot)
+		local ok, now = pcall(function() return ns.Num(GetMoney()) end)
+		if not (ok and now) then return end
+		for sum in pairs(E.Now.sums) do
+			if (sum > now) ~= (sum > (had or 0)) then ns.Changed(1) break end
+		end
+		had = now
+	end)
+end)
 -- What you hand over without ever accepting the quest: nobody can take it before you have all of it with you
 E.Now.watched = {} -- { [item] = { have, needs } }
 function E.Now.Short(quest)
@@ -1938,6 +2015,12 @@ local function ReadVendor()
 	for slot = 1, count do
 		local item = ns.Num(GetMerchantItemID(slot))
 		if item then has[item] = true else whole = false end
+		local ok, price = pcall(function()
+			if C_MerchantFrame and C_MerchantFrame.GetItemInfo then return C_MerchantFrame.GetItemInfo(slot).price end
+			return (select(3, GetMerchantItemInfo(slot)))
+		end)
+		price = ok and ns.Num(price)
+		if item and price and price > 0 then E.Now.prices[item] = price end
 	end
 	local map = ns.Num(C_Map.GetBestMapForUnit("player"))
 	local spot = map and C_Map.GetPlayerMapPosition(map, "player")
@@ -2017,7 +2100,7 @@ function E.Describe(o, seller)
 				thing.status, thing.reason = "rep", "You need a better standing with " .. faction .. "."
 			elseif thing.kind ~= "look" and level > (ns.Num(UnitLevel("player")) or 1) then
 				thing.status, thing.reason = "level", "Come back at level " .. level .. "."
-			elseif thing.verb == "Learn from" and E.Now.Skill(o) then
+			elseif (thing.verb == "Learn from" or thing.verb == "Buy from" and thing.kind == "recipe") and E.Now.Skill(o) then
 				thing.status, thing.reason = "skill", E.Now.Skill(o)
 			elseif thing.roam and not thing.points then
 				thing.status, thing.reason = "roam", "Can drop from many enemies here. Not worth hunting on its own."
@@ -2653,7 +2736,7 @@ local function Elsewhere(report, stop, here)
 end
 function E.Hidden(thing) return ns.char.hidden and ns.char.hidden[thing.key] end
 -- What you can leave out of the steps as a whole. It still counts, and stays in the lists of the window.
-E.GROUPS = { { "rare", "Rares" }, { "pvp", "PvP" }, { "trade", "Waylaid Crates and writs" }, { "dungeon", "Dungeon quests" }, { "vendor", "Appearances from vendors" } }
+E.GROUPS = { { "rare", "Rares" }, { "pvp", "PvP" }, { "trade", "Waylaid Crates and writs" }, { "dungeon", "Dungeon quests" }, { "vendor", "Appearances from vendors" }, { "recipe", "Recipes from vendors" } }
 local TRADE = -808 -- ATT's header "Trade Logistics" (it has no name of its own there)
 local function GroupOf(thing, place)
 	local pvp = (ns.att.HeaderConstants or {}).PVP
@@ -2675,6 +2758,7 @@ local function LeftOut(thing, place)
 	if not out or not next(out) then return nil end
 	-- (whatever else it belongs to: what counts is that you would have to pay for it)
 	if out.vendor and thing.kind == "look" and thing.verb == "Buy from" and not thing.viaQuest then return "vendor" end
+	if out.recipe and thing.kind == "recipe" and thing.verb == "Buy from" and not thing.viaQuest then return "recipe" end
 	if thing.group == nil then thing.group = GroupOf(thing, place) or false end
 	return thing.group and out[thing.group] and thing.group or nil
 end
@@ -2728,6 +2812,8 @@ function E.Stops(report, from)
 		end
 	end
 	for _, thing in ipairs(report.things) do
+		-- (looked at again each time, see E.Now.Afford)
+		if thing.status == "money" then thing.status, thing.reason = "ready", nil end
 		local again = account and E.Shared(thing)
 		thing.needed = again and thing.o.key == "questID" and needed[thing.o.questID] or nil
 		-- (what is already in the quest log stays a step)
@@ -2766,6 +2852,7 @@ function E.Stops(report, from)
 			if thing.o.key == "questID" then stop.unlocks = stop.unlocks + (unlocks[thing.o.questID] or 0) end
 		end
 	end
+	E.Now.Afford(stops)
 	local sides = {}
 	for _, stop in ipairs(stops) do
 		local lead = stop.lead
@@ -3822,37 +3909,86 @@ end
 -- You are in another zone than the one your steps are of. What there is to do right where you are goes first: you are here
 -- now, and would have to come back for it. It is what the boxes show, so those and the order of your steps say the same.
 -- Only a zone you ride through without stopping doesn't hold you up: you are "here" with a step to do here, when you log in
--- here, or as soon as you stand still.
+-- here, or as soon as you stand still or land. What counts as right there is the whole place you stopped at, like a camp or
+-- a village: somebody on the other side of it is no further away than that.
 errand.STOPPED = 4 -- seconds: longer than looking around for a moment
+errand.areas = {} -- the places in this zone where you stopped
+function errand.Area() return E.here and E.AreaOf(E.here.place, E.PlayerWorld()) end
 function errand.Watch(id)
 	if errand.watching then return end
 	errand.watching = true
-	local still = 0
+	local still, flew = 0, false
 	local function Look()
-		if errand.came or not (E.here and E.here.place.id == id and (E.Tour() or E.Home())) then errand.watching = nil return end
+		if not (E.here and E.here.place.id == id and (E.Tour() or E.Home())) then errand.watching = nil return end
 		local ok, speed = pcall(function() return GetUnitSpeed("player") end)
 		local flies = UnitOnTaxi and UnitOnTaxi("player")
 		still = ok and ns.Num(speed) == 0 and not flies and still + 1 or 0
-		if still >= errand.STOPPED then
-			errand.watching, errand.begun = nil, id
-			ns.Changed(0)
-			return
+		if still >= errand.STOPPED or flew and not flies then
+			local area = errand.Area()
+			if errand.begun ~= id or area and not errand.areas[area] then
+				errand.begun = id
+				if area then errand.areas[area] = true end
+				ns.Changed(0)
+			end
 		end
+		flew = flies
 		C_Timer.After(1, Look)
 	end
 	C_Timer.After(1, Look)
+end
+-- While your steps are those of one zone and you are in another, you are not there to do that other zone. Which steps are
+-- your own, or nil when you are where your steps are.
+function errand.Only()
+	local tour, here = E.Tour(), E.here and E.here.place
+	local own, list = tour or E.Home(), tour and E.tourStops or not tour and errand.stops
+	if not (own and list and here) or here.instance or here.id == own.id then return nil end
+	if errand.only and errand.only.of == list then return errand.only.keys end
+	local keys = {}
+	for _, stop in ipairs(list) do if not stop.joined then keys[stop.key] = true end end
+	errand.only = { of = list, keys = keys }
+	return keys
+end
+-- What you can take along there: done as soon as you are at it, like a recipe, an appearance to buy or a flight path. A
+-- quest is the start of more, and so is something to fight for: those wait until it is the turn of that zone. (Handing
+-- over what you have with you is done on the spot too.)
+local function OnTheWay(thing)
+	if thing.bring then return true end
+	return not (thing.kind == "quest" or thing.viaQuest or thing.o.key == "questID" or thing.verb == "Defeat")
+end
+-- The step with only that, or nil. Somebody can have a recipe for you and a quest.
+function errand.Grab(stop)
+	if stop.shop then return stop end
+	local things, lead = {}, nil
+	for _, thing in ipairs(stop.things) do
+		if OnTheWay(thing) then
+			things[#things + 1] = thing
+			if thing == stop.lead or not lead then lead = thing end
+		end
+	end
+	if #things == #stop.things then return stop end
+	if not lead then return nil end
+	local grab = stop.grab
+	if not grab then
+		grab = setmetatable({}, { __index = stop })
+		stop.grab = grab
+	end
+	grab.things, grab.lead, grab.unlocks = things, lead, 0
+	grab.point, grab.distance = stop.point, stop.distance
+	return grab
 end
 function errand.Join()
 	local tour, here = E.Tour(), E.here and E.here.place
 	local own, list = tour or E.Home(), tour and E.tourStops or not tour and errand.stops
 	if not (own and list and here) or here.instance or here.id == own.id then
-		errand.came, errand.near = nil, nil
+		errand.came, errand.near, errand.areas = nil, nil, {}
 		if here and (list or not own) then errand.loaded = true end
 		if not (own and here and here.id ~= own.id) then errand.begun = nil end
 		return
 	end
 	if errand.came ~= here.id then errand.came, errand.near = nil, nil end
+	if errand.of ~= here.id then errand.of, errand.areas = here.id, {} end
 	if errand.begun ~= here.id then errand.begun = nil end
+	errand.Watch(here.id)
 	local front, rest, timed, known = {}, {}, {}, {}
 	for _, stop in ipairs(list) do
 		if stop.joined then stop.joined, stop.routed = nil, nil
@@ -3863,12 +3999,18 @@ function errand.Join()
 		end
 	end
 	if #front > 0 or errand.begun == here.id or not errand.loaded then errand.came = here.id end
+	-- (you logged in here, or your steps begin here)
+	if not next(errand.areas) and (errand.begun == here.id or not errand.loaded) then errand.areas[errand.Area() or 0] = true end
 	errand.loaded = true
-	if not errand.came then return errand.Watch(here.id) end
+	if not errand.came then return end
 	errand.near = errand.near or {}
 	for _, stop in ipairs(E.Nearby()) do errand.near[stop.key] = true end
-	for _, stop in ipairs(E.stops or {}) do
-		if (errand.near[stop.key] or stop.shop) and not known[stop.key] and not stop.away and (stop.points and stop.point or stop.shop) and not Skipped(stop) then
+	for _, whole in ipairs(E.stops or {}) do
+		if not errand.near[whole.key] and next(errand.areas) and whole.point and not known[whole.key] then
+			errand.near[whole.key] = errand.areas[E.AreaOf(here, E.World(whole.point)) or -1]
+		end
+		local stop = (errand.near[whole.key] or whole.shop) and not known[whole.key] and errand.Grab(whole)
+		if stop and not stop.away and (stop.points and stop.point or stop.shop) and not Skipped(stop) then
 			stop.joined, stop.routed, stop.foreign = true, true, true
 			front[#front + 1] = stop
 		end
@@ -4489,9 +4631,10 @@ local function AtYourStep(stop)
 	return stop.isAtStep
 end
 function E.Nearby()
-	local near, new, now = {}, {}, {}
+	local near, new, now, only = {}, {}, {}, errand.Only()
 	for _, stop in ipairs(E.stops or {}) do
-		local distance = stop.distance
+		if only and not only[stop.key] and stop.distance and stop.distance <= SAME_PLACE then stop = errand.Grab(stop) end
+		local distance = stop and stop.distance
 		if distance and distance <= SAME_PLACE and (not Skipped(stop) or stop.lead.status == "active") and not E.IsTarget(stop) then
 			if found[stop.key] then
 				if distance <= STILL_NEARBY or AtYourStep(stop) then

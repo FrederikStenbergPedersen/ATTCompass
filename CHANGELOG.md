@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.19.1
+
+- In another zone than the one of your route, like Feralas on a flight to a Barrens step, or Orgrimmar, only what you can get on the spot comes along: recipes, appearances to buy, flight paths, and handing over what you already have with you. That goes for the whole camp or village you stopped at. New quests there wait until you do that zone. Before, all of its quests close by were added to your steps.
+- Recipes from vendors are only steps once your skill is high enough for them, as it already was for trainers. Before that they say which skill they need.
+- What you can't pay for is no step until you have the money, where the price is known.
+- You can leave out recipes from vendors as a whole, on the steps panel and under "Show".
+
 ## 0.19.0
 
 - A rare you still need something from no longer shows up silently: you hear a sound, and a large message at the top of the screen says which one it is and what you're missing from it. Once each time, and also when rares are in your steps. Each has its own switch in the options.
