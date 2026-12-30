@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.22.0
+
+- Dungeons are one prepared run now, instead of a step for every quest:
+  - All your quests for a dungeon are one step: "Go into Scholomance", with what it is for.
+  - It becomes a step once you have the other quests you can get for it, and the key to Scholomance. Getting those is part of your route, also in other zones, and says which dungeon it is for.
+  - Until then the panel has one line for it: "Later: Scholomance (2 quests, 1 thing missing)". Click it to go now, or to go to what is missing. What you skip, hide or leave out is not waited for.
+  - Quests that open during the run belong to it. Inside, the step to hand in the first one says to step out and come back before you leave.
+  - Quests that can only be done in a later run are listed as "For another run". What needs another dungeon first waits for that one, unless you have to come back anyway.
+
 ## 0.21.0
 
 - Picking up a library book now ends the step to find it, also when you chose that step yourself. Before, "Find Undead Potatoes" could stay on the panel with the book already in your bags. This goes for every item you have to find before somebody takes a quest.

@@ -2383,6 +2383,27 @@ do
 	end
 	-- The dungeon somebody or something is in: its name, and its entrance when ATT has that
 	local inside = {}
+	-- ATT's number for a dungeon by Questie's: from who both of them know in there
+	local numbers
+	local function NumberOf(area)
+		if not numbers then
+			numbers = {}
+			local db, zones = QuestieModule("QuestieDB"), QuestieModule("ZoneDB")
+			local function Look(o, id, depth)
+				for _, child in ipairs(o.g or {}) do
+					local npc = child.key == "npcID" and child.npcID or child.cr or child.crs and child.crs[1]
+					for at in pairs(npc and List(db.QueryNPCSingle(npc, "spawns")) or {}) do
+						if not numbers[at] and zones:GetLocalizedDungeonName(at) then numbers[at] = id end
+					end
+					if depth < 4 then Look(child, id, depth + 1) end
+				end
+			end
+			for id, list in pairs(ns.att.GetRawFieldContainer and ns.att.GetRawFieldContainer("instanceID") or {}) do
+				for _, o in ipairs(list) do if o.key == "instanceID" then pcall(Look, o, id, 0) end end
+			end
+		end
+		return numbers[area]
+	end
 	function Q.Inside(kind, id)
 		local key = kind .. id
 		if inside[key] ~= nil then return inside[key] or nil end
@@ -2392,7 +2413,7 @@ do
 				for area in pairs(List((kind == "n" and db.QueryNPCSingle or db.QueryObjectSingle)(id, "spawns"))) do
 					local name = not found and ns.Text(zones:GetLocalizedDungeonName(area))
 					if name then
-						found = { name = name }
+						found = { name = name, id = NumberOf(area) }
 						for _, spot in ipairs(List(zones:GetDungeonLocation(area))) do
 							local map = zones:GetUiMapIdByAreaId(spot[1])
 							if map and spot[2] and spot[2] > 0 then
@@ -2404,11 +2425,11 @@ do
 				end
 			end)
 		end
-		for _, source in ipairs(not (found and found.points) and ns.att.SearchForObject(kind == "n" and "npcID" or kind == "o" and "objectID" or "itemID", id, kind == "i" and "field" or "key", true) or {}) do
+		for _, source in ipairs(not (found and found.points and found.id) and ns.att.SearchForObject(kind == "n" and "npcID" or kind == "o" and "objectID" or "itemID", id, kind == "i" and "field" or "key", true) or {}) do
 			local parent, depth = source, 0
 			while parent and depth < 25 do
 				if parent.key == "instanceID" then
-					found = { name = found and found.name or (E.Name(parent)), points = CoordPoints(parent.coords) }
+					found = { id = parent.instanceID, name = found and found.name or (E.Name(parent)), points = found and found.points or CoordPoints(parent.coords) }
 					break
 				end
 				parent, depth = parent.sourceParent or parent.parent, depth + 1
@@ -2420,15 +2441,17 @@ do
 	end
 	function Q.UseInside(thing, found)
 		if not found then return false end
-		thing.inside, thing.points = found.name, found.points
+		thing.inside, thing.points, thing.dungeon = found.name, found.points, found
 		thing.note = "This is inside " .. found.name .. "." .. (found.points and " The arrow leads to the entrance." or "")
 		return found.points ~= nil
 	end
 	-- (and the name of who or what it is, when that is one)
 	function Q.DungeonOf(quest, finished, done)
-		local best, whose
+		local best, whose, several
 		local function Try(kind, id, who)
-			local found = not (best and best.points) and Q.Inside(kind, id)
+			local found = Q.Inside(kind, id)
+			if found and best and found.id and best.id and found.id ~= best.id then several = true end
+			if best and best.points then return end
 			if found and (found.points or not best) then best, whose = found, who end
 		end
 		for _, target in ipairs(Targets(quest.questID, done)) do if not target.sold then Try(target[1], target[2], target) end end
@@ -2442,7 +2465,7 @@ do
 				end
 			end
 		end
-		return best, whose
+		return best, whose, several
 	end
 	-- What to do for it, in Questie's words: "Place the NG-5 Explosives (Blue)". Not what the game's own list says already
 	function Q.HowTo(questID, objectives)
@@ -2564,7 +2587,7 @@ do
 			if want.points then
 				thing.fetch, thing.verb, thing.status = { id = want.id, need = 1, sold = want.sold, way = true }, "Find", "ready"
 				thing.points, thing.who, thing.several, thing.whoKind, thing.whoID, thing.whoKey = want.points, want.who, nil, want.kind, want.whoID, "fetch:" .. want.id
-				thing.note, thing.around, thing.wants, thing.parts, thing.inside = nil, nil, nil, nil, nil
+				thing.note, thing.around, thing.wants, thing.parts, thing.inside, thing.dungeon = nil, nil, nil, nil, nil, nil
 				return
 			end
 		end
@@ -2905,6 +2928,7 @@ function E.Describe(o, seller)
 			if parent.key == "instanceID" then
 				thing.points = CoordPoints(parent.coords)
 				thing.note = "This one is inside " .. (E.Name(parent)) .. ". The position is its entrance."
+				thing.dungeon = { id = parent.instanceID, name = (E.Name(parent)), points = thing.points }
 				break
 			end
 			parent = parent.parent
@@ -3622,7 +3646,7 @@ local function GroupOf(thing, place)
 	-- (a rare that belongs to a quest you are on is not in here: that is the quest)
 	if thing.rare and thing.verb == "Defeat" and not place.instance and thing.kind ~= "quest" and not thing.viaQuest then return "rare" end
 	-- (looking at the dungeon itself, its quests are what you are there for)
-	return dungeon and not place.instance and (thing.o.key == "questID" or thing.viaQuest) and "dungeon" or nil
+	return (dungeon or thing.dungeon and thing.status == "active") and not place.instance and (thing.o.key == "questID" or thing.viaQuest) and "dungeon" or nil
 end
 local function LeftOut(thing, place)
 	local out = ns.char.leftOut
@@ -3665,6 +3689,369 @@ function E.LeftOutOf(report)
 	return names
 end
 
+---------------------------------------------------------------------------
+-- Dungeons: one run for all there is to do in there, instead of going in for every quest by itself. What belongs to it and can be had
+-- before going is a step first, the dungeon waits until then. Which quests fit in one run comes from the quests themselves: what opens
+-- by handing something in at the door belongs to the same run, what sends you away in between is for another one.
+---------------------------------------------------------------------------
+do
+	local Dun = {}
+	E.Dungeons = Dun
+	local NOTHING = { Is = function() return false end }
+	-- The key to the door: one in the group is enough. Only those you get outside, with the quest that gives it
+	Dun.KEYS = { [246] = { item = 13704, quests = { 5511, 5505 } } } -- Scholomance
+
+	-- The dungeon a place on the map belongs to
+	local function At(points)
+		local point = points and points[1]
+		local id = point and PlaceOf(point[1])
+		if not id or id:sub(1, 1) ~= "i" then return nil end
+		local place = E.PlaceForMap(point[1])
+		return { id = place.root.instanceID, name = place.name, points = CoordPoints(place.root.coords) }
+	end
+	-- The dungeon this quest sends you into, nil when it can be done outside
+	local where = {}
+	function Dun.Where(quest)
+		local id = quest.questID
+		local known = where[id]
+		if known == nil then
+			local place = ObjectivePlace(quest, {})
+			local points = place and place.points
+			local found = At(points)
+			if not found and points then points = nil found = false end
+			if found == nil then
+				if Q.Objective(id) then found = false else
+					-- (things from several dungeons: that is collecting, no run for it)
+					local one, _, several = Q.DungeonOf(quest, {}, NOTHING)
+					found = not several and one
+				end
+			end
+			known = found and found.id and found or false
+			if QuestieModule("QuestieDB") or not _G.Questie then where[id] = known end
+		end
+		return known or nil
+	end
+	-- Every quest by the dungeon it is in, looked up once
+	local index
+	function Dun.Quests(id)
+		if not index then
+			local list = {}
+			for questID in pairs(ns.att.GetRawFieldContainer and ns.att.GetRawFieldContainer("questID") or {}) do
+				ns.Breathe()
+				local quest = type(questID) == "number" and not Done(questID) and FindQuest(questID)
+				local found = quest and quest.key == "questID" and Dun.Where(quest)
+				if found then
+					list[found.id] = list[found.id] or {}
+					table.insert(list[found.id], quest)
+				end
+			end
+			for _, quests in pairs(list) do table.sort(quests, function(a, b) return a.questID < b.questID end) end
+			if not (QuestieModule("QuestieDB") or not _G.Questie) then return list[id] or {} end
+			index = list
+		end
+		return index[id] or {}
+	end
+
+	-- At the door: in there, or as close to the entrance as two steps of one place are to each other
+	local DOOR = 300 -- yards
+	local function AtDoor(dungeon, kind, id, points)
+		if kind then
+			local inside = Q.Inside(kind, id)
+			if inside and inside.id == dungeon.id then return true end
+			local place = {}
+			if UsePlace(place, kind, id) then points = place.points end
+		end
+		for _, gate in ipairs(dungeon.points or {}) do
+			local _, distance = E.Nearest(points, E.World(gate))
+			if distance and distance <= DOOR then return true end
+		end
+		return false
+	end
+	local function GivenAtDoor(dungeon, quest)
+		local npc = Q.Giver(quest)
+		return AtDoor(dungeon, npc and "n", npc, CoordPoints(quest.coords))
+	end
+	local function TakenAtDoor(dungeon, quest)
+		local kind, target = Q.TurnIn(quest.questID)
+		return AtDoor(dungeon, kind, target, not kind and CoordPoints(quest.coords) or nil)
+	end
+
+	-- What it takes to get this quest, before going into the dungeon:
+	-- ready: nothing. prep: other quests outside. during: opens at the door on the way. other: another dungeon first.
+	-- later: only after a run and a trip somewhere else. never: not for this character, or not now
+	local STAGE = { ready = 0, prep = 1, during = 2, other = 3, later = 4, never = 5 }
+	local NOT_NOW = { locked = true, closed = true, season = true, level = true, skill = true, points = true, rep = true, item = true }
+	local function Stage(quest, dungeon, seen, depth)
+		local result = { stage = "ready", steps = {}, others = {} }
+		if OnQuest(quest.questID) then return result end
+		local known = seen[quest.questID]
+		if known then return known end
+		seen[quest.questID] = { stage = "never", steps = {}, others = {} } -- (a circle in the data)
+		ns.Breathe()
+		local function Raise(stage) if STAGE[stage] > STAGE[result.stage] then result.stage = stage end end
+		local status = E.QuestStatus(quest, true)
+		if NOT_NOW[status] or Lacking(quest) or not ns.att.CurrentCharacterFilters(quest) or depth > 20 then Raise("never")
+		else
+			local missing = E.Missing(quest)
+			local _, _, need = Before(quest)
+			-- (any one of them will do: the one you are on, or the first)
+			if need == 1 and #missing > 1 then
+				local pick = missing[1]
+				for _, one in ipairs(missing) do if OnQuest(one.questID) then pick = one break end end
+				missing = { pick }
+			end
+			for _, one in ipairs(missing) do
+				local before = Stage(one, dungeon, seen, depth + 1)
+				Raise(before.stage)
+				for _, step in ipairs(before.steps) do result.steps[#result.steps + 1] = step end
+				for id, other in pairs(before.others) do result.others[id] = other end
+				local found = Dun.Where(one)
+				if found and found.id == dungeon.id then
+					Raise(TakenAtDoor(dungeon, one) and GivenAtDoor(dungeon, quest) and "during" or "later")
+					result.after = one
+				elseif found then
+					Raise("other")
+					result.others[found.id] = found
+					if #before.steps == 0 then result.steps[#result.steps + 1] = one end
+				elseif before.stage == "during" and not (GivenAtDoor(dungeon, one) and TakenAtDoor(dungeon, one)) then Raise("later")
+				else
+					Raise("prep")
+					-- (the step for now is the first of the chain)
+					if #before.steps == 0 then result.steps[#result.steps + 1] = one end
+				end
+			end
+		end
+		seen[quest.questID] = result
+		return result
+	end
+
+	-- You said you are going, or you are in there: then nothing holds it up any more, until it is done or you log in again
+	function Dun.Go(id, going)
+		ns.char.going = ns.char.going or {}
+		ns.char.going[id] = going and true or nil
+	end
+	local function Counts(quest, thing, place)
+		if quest.repeatable or quest.isDaily or quest.isWeekly or not Wanted("quest") or E.Hidden(thing) then return false end
+		if thing.whoKey and ns.session.skipped[thing.whoKey] then return false end
+		if E.Goal() == "account" and E.Shared(thing) then return false end
+		return not LeftOut(thing, place)
+	end
+	-- Whether something in one dungeon needs another one first
+	function Dun.Needs(id, other)
+		local root = ns.att.SearchForObject("instanceID", id, "key")
+		local dungeon, seen = { id = id, points = root and CoordPoints(root.coords) }, {}
+		for _, quest in ipairs(Dun.Quests(id)) do
+			if not Done(quest.questID) and Stage(quest, dungeon, seen, 0).others[other] then return true end
+		end
+		return false
+	end
+	-- All about one run: what you have for it, what opens on the way, what to get first, and what is for another run
+	function Dun.Plan(dungeon, place)
+		local plan = { id = dungeon.id, name = dungeon.name, points = dungeon.points, have = {}, inside = {}, during = {}, first = {}, later = {}, others = {} }
+		local seen, waits = {}, {}
+		local quests, listed = {}, {}
+		for _, quest in ipairs(Dun.Quests(dungeon.id)) do quests[#quests + 1], listed[quest.questID] = quest, true end
+		-- (and what turns out to be in there now that the rest of it is done)
+		for _, quest in ipairs(dungeon.also or {}) do if not listed[quest.questID] then quests[#quests + 1] = quest end end
+		for _, quest in ipairs(quests) do
+			ns.Breathe()
+			local ok, thing = false, nil
+			if not Done(quest.questID) then ok, thing = pcall(E.Describe, quest) end
+			if ok and (OnQuest(quest.questID) or Counts(quest, thing, place)) then
+				local status = thing.status
+				if status == "active" and not thing.failed then
+					if thing.dungeon and thing.dungeon.id == dungeon.id and not (thing.fetch or thing.visit) then plan.have[#plan.have + 1] = thing
+					elseif thing.points and not thing.around then plan.first[#plan.first + 1] = { quest = quest, step = thing } end
+				elseif status == "turnin" then
+					if thing.dungeon and thing.dungeon.id == dungeon.id then plan.have[#plan.have + 1] = thing end
+				elseif status == "ready" or status == "blocked" or status == "unknown" or status == "money" then
+					local stage = Stage(quest, dungeon, seen, 0)
+					local goal = { quest = quest, after = stage.after, others = stage.others, steps = stage.steps }
+					if stage.stage == "during" and #stage.steps == 0 then plan.during[#plan.during + 1] = goal
+					elseif stage.stage == "ready" or stage.stage == "prep" or stage.stage == "during" then
+						local giver = Q.Giver(quest)
+						local inside = giver and Q.Inside("n", giver)
+						if thing.dungeon and stage.stage == "ready" or inside and inside.id == dungeon.id and #stage.steps == 0 then plan.inside[#plan.inside + 1] = goal
+						elseif stage.steps[1] or thing.points then
+							local fine, step = true, thing
+							if stage.steps[1] then fine, step = pcall(E.Describe, stage.steps[1]) end
+							-- (a step nobody can take now holds nothing up)
+							if fine and E.STATUS[step.status].doable and step.points and (OnQuest(step.o.questID) or Counts(step.o, step, place)) then
+								goal.step = step
+								plan.first[#plan.first + 1] = goal
+							end
+						end
+					elseif stage.stage == "other" then waits[#waits + 1] = goal
+					elseif stage.stage == "later" then plan.later[#plan.later + 1] = goal end
+				end
+			end
+		end
+		-- the key to the door
+		local key = Dun.KEYS[dungeon.id]
+		if key and Q.Held(key.item) == 0 then
+			plan.key = key.item
+			for _, id in ipairs(key.quests) do
+				local quest = FindQuest(id)
+				local stage = quest and not Done(id) and Stage(quest, dungeon, seen, 0)
+				if Done(id) then plan.lost = true
+				elseif stage and (stage.stage == "ready" or stage.stage == "prep") then
+					local fine, step = pcall(E.Describe, stage.steps[1] or quest)
+					if fine and E.STATUS[step.status].doable and step.points and (OnQuest(step.o.questID) or Counts(step.o, step, place)) then
+						table.insert(plan.first, 1, { quest = quest, step = step, key = key.item })
+					end
+				end
+			end
+		end
+		-- another dungeon goes first when that saves a run. Not when you have to come back here anyway, not for a raid, and not when that
+		-- one waits for this one
+		local back = #plan.later > 0
+		for _, goal in ipairs(waits) do
+			local hold = not back and goal.steps[1]
+			for id in pairs(hold and goal.others or {}) do
+				local raid = ns.att.SearchForObject("instanceID", id, "key")
+				if raid and raid.isRaid or Dun.Needs(id, dungeon.id) then hold = nil end
+			end
+			local fine, step = false, nil
+			if hold then fine, step = pcall(E.Describe, hold) end
+			if fine and E.STATUS[step.status].doable and step.points and (OnQuest(step.o.questID) or Counts(step.o, step, place)) then
+				goal.step = step
+				plan.first[#plan.first + 1] = goal
+			else plan.later[#plan.later + 1] = goal end
+		end
+		-- (what opens first goes first)
+		local after = {}
+		for _, goal in ipairs(plan.during) do
+			local ok, chain = pcall(E.Chain, goal.quest)
+			after[goal] = ok and #chain or 0
+		end
+		table.sort(plan.during, function(a, b)
+			if after[a] ~= after[b] then return after[a] < after[b] end
+			return a.quest.questID < b.quest.questID
+		end)
+		local going = ns.char.going and ns.char.going[dungeon.id]
+		if going and #plan.have == 0 and #plan.during == 0 and #plan.inside == 0 then Dun.Go(dungeon.id, false) going = nil end
+		plan.going = going or false
+		plan.held = not going and #plan.first > 0
+		return plan
+	end
+
+	-- Puts the quests of a zone that are done in a dungeon together, or sets them aside until everything else for it is there
+	function Dun.Arrange(report)
+		local place, plans, order, listed = report.place, {}, {}, {}
+		report.waiting = {}
+		if place.instance then
+			local dungeon = { id = place.root.instanceID, name = place.name, points = CoordPoints(place.root.coords) }
+			local here = E.PlaceForMap(ns.att.CurrentMapID)
+			if here and here.id == place.id then Dun.Go(dungeon.id, true) end
+			local plan = Dun.Plan(dungeon, place)
+			for _, thing in ipairs(report.things) do
+				thing.back = nil
+				for _, goal in ipairs(plan.during) do
+					if goal.after and thing.key == "questID:" .. goal.after.questID then
+						thing.back = thing.back or {}
+						table.insert(thing.back, goal.quest)
+					end
+				end
+			end
+			return
+		end
+		for _, thing in ipairs(report.things) do
+			ns.Breathe()
+			listed[thing.key] = thing
+			thing.run, thing.waits, thing.prepares = nil, nil, nil
+			local dungeon, quest = thing.dungeon, thing.viaQuest or thing.o.key == "questID" and thing.o
+			if dungeon and dungeon.id and quest and E.STATUS[thing.status].doable and not (thing.fetch or thing.visit or thing.failed)
+				and ns.db.kinds[thing.kind] ~= false and not E.Hidden(thing) and not LeftOut(thing, place) then
+				local plan = plans[dungeon.id]
+				if not plan then
+					plan = { dungeon = { id = dungeon.id, name = dungeon.name, points = dungeon.points, also = {} }, things = {} }
+					plans[dungeon.id] = plan
+					order[#order + 1] = plan
+				end
+				plan.things[#plan.things + 1] = thing
+				table.insert(plan.dungeon.also, quest)
+			end
+		end
+		for _, one in ipairs(order) do
+			local ok, plan = true, Dun.Plan(one.dungeon, place)
+			for _, thing in ipairs(one.things) do thing.run, thing.waits = plan, plan.held or nil end
+			if plan.held then
+				report.waiting[#report.waiting + 1] = plan
+				-- what to get for it is part of the way, wherever it is. In the zone with its entrance: another one only has a quest for it
+				local own = false
+				for _, gate in ipairs(plan.points or {}) do own = own or PlaceOf(gate[1]) == place.id end
+				for _, goal in ipairs(own and plan.first or {}) do
+					local step = goal.step
+					if listed[step.key] then listed[step.key].prepares = plan.name
+					elseif not (step.dungeon and step.status == "active") then
+						listed[step.key], step.prepares = step, plan.name
+						report.things[#report.things + 1] = step
+					end
+				end
+			end
+		end
+	end
+
+	-- The run as a step, for when you want to go before everything is there
+	function Dun.Stop(plan)
+		local things = {}
+		for index, thing in ipairs(plan.have) do things[index] = thing end
+		if #things == 0 then
+			local ok, thing = pcall(E.Describe, plan.inside[1].quest)
+			if not ok then return nil end
+			things[1] = thing
+		end
+		return { key = "run:" .. plan.id, things = things, lead = things[1], points = plan.points, run = plan, unlocks = 0, place = E.here and E.here.place }
+	end
+	-- (a new day, a new group)
+	local login = CreateFrame("Frame")
+	pcall(login.RegisterEvent, login, "PLAYER_ENTERING_WORLD")
+	login:SetScript("OnEvent", function(_, _, first) if first == true and ns.char then ns.char.going = nil end end)
+
+	-- "The Skeleton Key", or the quest it is about
+	function Dun.Goal(goal)
+		if goal.key then return Q.ItemName(goal.key) or (E.Name(goal.quest)) end
+		return (E.Name(goal.quest))
+	end
+	local function Names(goals, most)
+		local names = {}
+		for index, goal in ipairs(goals) do
+			if index <= most or #goals == most + 1 then names[#names + 1] = E.Name(goal.quest or goal.viaQuest or goal.o) end
+		end
+		return table.concat(names, ", ") .. (#goals > #names and " and " .. #goals - #names .. " more" or "")
+	end
+	-- "2 quests, 1 thing missing"
+	function Dun.Count(plan)
+		local ready, first = #plan.have + #plan.inside, #plan.first
+		return (ready == 1 and "1 quest" or ready .. " quests") .. ", " .. (first == 1 and "1 thing" or first .. " things") .. " missing"
+	end
+	-- What a run is for, line by line. all: every quest by name
+	function Dun.Lines(plan, all)
+		local lines, most = {}, all and 40 or 2
+		for index, thing in ipairs(plan.have) do
+			if index <= most or #plan.have == most + 1 then lines[#lines + 1] = { text = (E.Name(thing.o)) } end
+		end
+		if #plan.have > #lines then lines[#lines + 1] = { label = "and " .. #plan.have - #lines .. " more", text = "" } end
+		if #plan.inside > 0 then lines[#lines + 1] = { label = "Pick up inside: ", text = Names(plan.inside, all and 12 or 1) } end
+		if #plan.during > 0 then lines[#lines + 1] = { label = "Opens during the run: ", text = Names(plan.during, all and 12 or 1) } end
+		if all then
+			local seen = {}
+			for _, thing in ipairs(plan.have) do
+				for _, want in ipairs(thing.side or {}) do
+					if not seen[want.id] then
+						seen[want.id] = true
+						lines[#lines + 1] = { label = "Bring: ", text = Q.SideText(want) }
+					end
+				end
+			end
+			if plan.key then lines[#lines + 1] = { label = "The door: ", text = "Somebody in your group needs " .. (Q.ItemName(plan.key) or "the key") .. "." .. (plan.lost and " Yours is not in your bags." or "") } end
+			for _, goal in ipairs(plan.first) do lines[#lines + 1] = { label = "Not ready yet: ", text = Dun.Goal(goal) } end
+			if #plan.later > 0 then lines[#lines + 1] = { label = "For another run: ", text = Names(plan.later, 12) } end
+		end
+		return lines
+	end
+end
+
 local function ByScore(a, b)
 	if a.score ~= b.score then return a.score < b.score end
 	return a.key < b.key
@@ -3672,6 +4059,7 @@ end
 -- Groups what can be done now by where it is: one NPC with three quests is one stop
 function E.Stops(report, from)
 	local stops, byKey = {}, {}
+	E.Dungeons.Arrange(report)
 	local unlocks, needed, account = {}, {}, E.Goal() == "account"
 	for _, thing in ipairs(report.things) do
 		ns.Breathe()
@@ -3704,7 +4092,7 @@ function E.Stops(report, from)
 		local usable = (E.STATUS[thing.status].doable and (thing.points or thing.status == "active" or thing.status == "turnin")) or inDungeon
 		usable = usable and not thing.leave and ns.db.kinds[thing.kind] ~= false and not E.Hidden(thing)
 		-- (you have it with you already, or you are going to buy it: see Bags.lua and Auction.lua)
-		usable = usable and not ns.Auction.Away(thing)
+		usable = usable and not ns.Auction.Away(thing) and not thing.waits
 		local out = usable and LeftOut(thing, report.place)
 		if out then report.leftOut[out] = (report.leftOut[out] or 0) + 1
 		elseif usable then
@@ -3714,10 +4102,12 @@ function E.Stops(report, from)
 				key = thing.kind == "explore" and thing.key or point and ("p%d:%.1f:%.1f"):format(point[1], point[2], point[3]) or thing.key
 			end
 			if thing.status == "active" then key = "active:" .. key end
+			if thing.run then key = "run:" .. thing.run.id end
 			local stop = byKey[key]
 			if not stop then
-				stop = { key = key, things = {}, unlocks = 0, who = thing.who, lead = thing, points = thing.points }
+				stop = { key = key, things = {}, unlocks = 0, who = thing.who, lead = thing, points = thing.points, run = thing.run }
 				byKey[key] = stop
+				if stop.run then stop.who, stop.points = nil, stop.run.points or stop.points end
 				stops[#stops + 1] = stop
 			end
 			stop.things[#stop.things + 1] = thing
@@ -3731,7 +4121,7 @@ function E.Stops(report, from)
 	local sides = {}
 	for _, stop in ipairs(stops) do
 		local lead = stop.lead
-		local quest = lead.status == "active" and not lead.failed and (lead.viaQuest or lead.o.key == "questID" and lead.o)
+		local quest = lead.status == "active" and not stop.run and not lead.failed and (lead.viaQuest or lead.o.key == "questID" and lead.o)
 		if quest then
 			local points = OnTheSide(report.place, quest, true)
 			stop.fields = Fields(report.place, quest)
@@ -3837,6 +4227,8 @@ local function PlanNodes(report, stops, from)
 	-- what a quest brings after taking it
 	local function Ahead(quest, node, started)
 		local id, last = quest.questID, node
+		-- (what is done in a dungeon waits for the rest of it: only taking it is part of the way)
+		if not started and E.Dungeons.Where(quest) then return end
 		if not started then
 			local side = OnTheSide(report.place, quest)
 			local place = not side and ObjectivePlace(quest, {})
@@ -5626,8 +6018,15 @@ end
 -- What a step needs that nobody would guess, as lines: a disguise, a key, money, which dungeon, what to use where
 function E.Now.Needs(stop, all)
 	local lines, lead = {}, stop.lead
+	if stop.run then return lines end
 	if stop.shop or lead.visit or lead.use then return lines end
 	local function Say(label, text) lines[#lines + 1] = { label = label, text = text } end
+	if lead.prepares then Say("For the dungeon: ", lead.prepares) end
+	if lead.back then
+		local names = {}
+		for index, quest in ipairs(lead.back) do names[index] = (E.Name(quest)) end
+		Say("Before you leave: ", "step out for this, then come back in. It opens " .. table.concat(names, ", ") .. ", which is in here too.")
+	end
 	if lead.need then Say("First: ", lead.need .. (lead.needItem and " Not in your bags: " .. (Q.ItemName(lead.needItem) or "the item for it") .. "." or "")) end
 	if lead.inside then Say("Inside: ", lead.inside .. (lead.around and "." or ". The arrow leads to the entrance.")) end
 	local quest = lead.viaQuest or lead.kind == "quest" and lead.o or nil
@@ -5664,6 +6063,7 @@ function E.HereLines(stop, all)
 		lines[#lines + 1] = { label = "For: ", text = table.concat(stop.whom, ", ") }
 		return lines
 	end
+	if stop.run then return E.Dungeons.Lines(stop.run, all) end
 	if lead.failed or lead.choice then lines[1] = { text = lead.note }
 	elseif lead.visit then
 		lines[1] = { text = lead.need }
@@ -5791,6 +6191,7 @@ function E.UndoSkip()
 end
 -- Any step: the one the arrow is on, or one further on
 function E.Skip(stop)
+	if E.here and E.here.waiting and #E.here.waiting > 0 then ns.Changed(0) end -- (a dungeon doesn't wait for what you skip)
 	if stop.shop then ns.Changed(0) end -- (what it was for can be a step again)
 	if E.IsTarget(stop) then return E.SkipTarget() end
 	ns.session.skipped[stop.key] = true
@@ -5801,6 +6202,7 @@ function E.Skip(stop)
 	ns.Fire("UPDATED")
 end
 function E.SkipTarget()
+	if E.here and E.here.waiting and #E.here.waiting > 0 then ns.Changed(0) end
 	if E.target then
 		if E.target.shop then ns.Changed(0) end
 		ns.session.skipped[E.target.key] = true
@@ -5875,6 +6277,7 @@ end
 function E.Instruction(stop)
 	local lead, count = stop.lead, #stop.things
 	if stop.shop then return ns.Auction.WHAT[stop.shop] .. " " .. ns.Auction.WHERE[stop.shop] end
+	if stop.run then return "Go into " .. stop.run.name end
 	local who = stop.who or lead.who
 	if lead.kind == "explore" then return "Explore " .. (E.Name(lead.o)) end
 	if lead.visit then return "Talk to " .. (lead.who or "an NPC") end
@@ -5908,6 +6311,7 @@ end
 function E.Task(stop)
 	local lead = stop.lead
 	if stop.shop then return stop.shop, ns.Auction.WHERE[stop.shop] end
+	if stop.run then return "run", stop.run.name end
 	local who = stop.who or lead.who
 	local quest = lead.kind == "quest" or lead.viaQuest
 	if lead.kind == "explore" then return "explore", (E.Name(lead.o)) end
@@ -5971,7 +6375,7 @@ end
 -- The creature to look for, when it is one
 function E.Creature(stop)
 	local lead = stop.lead
-	if lead.kind == "explore" then return nil end
+	if lead.kind == "explore" or stop.run then return nil end
 	return lead.whoKind == "n" and lead.whoID or nil
 end
 -- Short enough to read while walking
@@ -6049,7 +6453,7 @@ end
 -- brief: without the names and ATT's hint, for where those are shown anyway.
 local MAX_NAMES = 3
 function E.Lines(stop, brief)
-	if stop.shop then
+	if stop.shop or stop.run then
 		local lines = {}
 		for index, line in ipairs(E.HereLines(stop, true)) do lines[index] = { text = line.text, label = line.label or "" } end
 		return lines

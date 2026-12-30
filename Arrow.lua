@@ -347,7 +347,7 @@ local function Lines(parts)
 end
 -- Your step: a quest you are on objective by objective, then everything else there is to say about it
 local function StepText(stop)
-	if stop.lead.status ~= "active" or not ns.db.arrowText then return GoodsText(stop) end
+	if stop.run or stop.lead.status ~= "active" or not ns.db.arrowText then return GoodsText(stop) end
 	local parts, said, known = E.HereLines(stop, true), {}, false
 	for _, part in ipairs(parts) do said[part.text], known = true, known or part.from ~= nil end
 	local text = { #parts > 0 and Lines(parts) or nil }
@@ -381,6 +381,7 @@ local TASK = {
 	find = { "Find", C.blue, nil, "Interface\\Icons\\INV_Misc_Bag_08" },
 	get = { "Get", C.blue, nil, GOSSIP .. "VendorGossipIcon" },
 	use = { "Use", C.blue, nil, "Interface\\Icons\\INV_Misc_Bag_08" },
+	run = { "Go into", C.blue, "Dungeon", "Interface\\Icons\\INV_Misc_Key_03" },
 }
 local function PaintTask(icon, text, stop)
 	local kind, name = E.Task(stop)
@@ -474,7 +475,16 @@ local function PaintSteps()
 	list.there:SetShown(also > 0)
 	list.there:SetPoint("BOTTOMLEFT", 0, (list.out:IsShown() and OUT or 0) + (#bags > 0 and OUT or 0))
 	list.there.text:SetText("You're in " .. E.here.place.name .. ": " .. (also == 1 and "1 step here" or also .. " steps here"))
-	list:SetHeight(top + (rows > 0 and rows * ROW + 8 or 0) + (list.out:IsShown() and OUT or 0) + (#bags > 0 and OUT or 0) + (also > 0 and OUT or 0))
+	-- dungeons that wait until everything else for them is there
+	local report = Report()
+	local waiting = not ns.db.listFolded and report and report.waiting or {}
+	list.later.plans = waiting
+	list.later:SetShown(#waiting > 0)
+	list.later:SetPoint("BOTTOMLEFT", 0, (list.out:IsShown() and OUT or 0) + (#bags > 0 and OUT or 0) + (also > 0 and OUT or 0))
+	local dungeons = {}
+	for index, plan in ipairs(waiting) do dungeons[index] = plan.name end
+	list.later.text:SetText("Later: " .. table.concat(dungeons, ", ") .. (#waiting == 1 and " (" .. E.Dungeons.Count(waiting[1]) .. ")" or ""))
+	list:SetHeight(top + (rows > 0 and rows * ROW + 8 or 0) + (list.out:IsShown() and OUT or 0) + (#bags > 0 and OUT or 0) + (also > 0 and OUT or 0) + (#waiting > 0 and OUT or 0))
 	local number = at > 0 and tour and at or nil
 	if rows == 0 then list.at = nil return number end
 	list.steps:SetPoint("TOPLEFT", 4, -top - 2)
@@ -935,6 +945,38 @@ local function GroupMenu(owner)
 		Groups(root)
 	end)
 end
+-- The dungeons that wait: what is still to get first, and a way to go anyway
+local function RunMenu(owner)
+	GameTooltip:Hide()
+	if not (MenuUtil and MenuUtil.CreateContextMenu) then return end
+	MenuUtil.CreateContextMenu(owner, function(_, root)
+		for _, plan in ipairs(owner.plans or {}) do
+			root:CreateTitle(plan.name)
+			root:CreateButton("Go now", function()
+				local stop = E.Dungeons.Stop(plan)
+				E.Dungeons.Go(plan.id, true)
+				if stop then E.SetTarget(stop) end
+				ns.Changed(0)
+			end)
+			for _, goal in ipairs(plan.first) do
+				root:CreateButton("First: " .. E.Dungeons.Goal(goal), function() E.SetTarget(E.StopFor(goal.step)) end)
+			end
+		end
+	end)
+end
+local function RunTip(owner)
+	GameTooltip:SetOwner(owner, "ANCHOR_BOTTOM")
+	GameTooltip:SetText("Dungeons for later")
+	for index, plan in ipairs(owner.plans or {}) do
+		if index > 1 then GameTooltip:AddLine(" ") end
+		GameTooltip:AddLine(plan.name, 1, 0.82, 0)
+		for _, thing in ipairs(plan.have) do GameTooltip:AddLine("Ready: " .. E.Name(thing.o), 1, 1, 1) end
+		for _, goal in ipairs(plan.first) do GameTooltip:AddLine("First: " .. E.Dungeons.Goal(goal) .. " (" .. E.Instruction(E.StopFor(goal.step)) .. ")", 0.62, 0.65, 0.71, true) end
+	end
+	GameTooltip:AddLine("The dungeon becomes a step once you have everything for it, so you go in as few times as possible.", 0.62, 0.65, 0.71, true)
+	GameTooltip:AddLine("Click to go now, or to go to what is missing", 0.43, 0.46, 0.52, true)
+	GameTooltip:Show()
+end
 -- Everything you can do with a step: the game's own menu, nothing on screen until you ask for it
 local function Menu(owner, stop, fromList)
 	GameTooltip:Hide()
@@ -949,6 +991,13 @@ local function Menu(owner, stop, fromList)
 			if not E.IsTarget(stop) then root:CreateButton("Go here now", function() E.SetTarget(stop) end) end
 			QuestMenu(root, A.Quests(stop))
 			root:CreateButton("Skip this step", function() E.Skip(stop) end)
+			if stop.run and #stop.run.first > 0 then
+				root:CreateButton("Wait until I have everything for it", function()
+					E.Dungeons.Go(stop.run.id, false)
+					if E.IsTarget(stop) then E.SetTarget(nil) end
+					ns.Changed(0)
+				end)
+			end
 			-- (when Compass did not notice it)
 			if stop.shop == "shop" then root:CreateButton("I've bought this", function() ns.Auction.Paid(stop) end) end
 			local offer = ns.Auction.Offer(stop)
@@ -1285,6 +1334,27 @@ function A.MakeList()
 		GameTooltip:Hide()
 	end)
 	list.bags:Hide()
+	-- and the dungeons that wait
+	list.later = CreateFrame("Button", nil, list)
+	list.later:SetSize(WIDE, OUT)
+	list.later.text = T.Text(list.later, "GameFontHighlightSmall", C.dim)
+	list.later.text:SetPoint("LEFT", EDGE, 2)
+	list.later.text:SetWidth(WIDE - 2 * EDGE)
+	list.later.text:SetWordWrap(false)
+	list.later:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+	list.later:RegisterForDrag("LeftButton")
+	list.later:SetScript("OnDragStart", Drag)
+	list.later:SetScript("OnDragStop", Drop)
+	list.later:SetScript("OnClick", RunMenu)
+	list.later:SetScript("OnEnter", function(self)
+		T.Paint(self.text, C.text)
+		RunTip(self)
+	end)
+	list.later:SetScript("OnLeave", function(self)
+		T.Paint(self.text, C.dim)
+		GameTooltip:Hide()
+	end)
+	list.later:Hide()
 	-- and the zone you are in, while your steps are of another one
 	list.there = CreateFrame("Button", nil, list)
 	list.there:SetSize(WIDE, OUT)
