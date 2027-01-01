@@ -5813,9 +5813,10 @@ end
 
 -- What was collected since the last look at this zone
 local function Finished(old, report)
-	local done = {}
+	local done, account = {}, E.Goal() == "account"
 	for _, thing in ipairs(old.things) do
-		if Wanted(thing.kind) and E.Collected(thing.o) then done[#done + 1] = thing end
+		-- (for the whole account, what another character already had is nothing new)
+		if Wanted(thing.kind) and E.Collected(thing.o) and not (account and thing.shared) then done[#done + 1] = thing end
 	end
 	if #done > 0 then ns.Fire("DONE", done, report) end
 end

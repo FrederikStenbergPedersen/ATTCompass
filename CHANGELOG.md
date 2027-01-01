@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.24.1
+
+- Working on the whole account: no more "Done" message for a quest another character already did. It adds nothing to the account.
+
 ## 0.24.0
 
 - Once you carry what a quest needs, the step goes on to where you use it. Before, it stayed with whoever you got it from, for example in Marla's Last Wish: now it is the grave, not Samuel Fipps. This goes for eight quests.
