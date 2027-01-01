@@ -11,8 +11,9 @@ This is an independent addon. It is not made by the ATT team.
 ## What it does
 
 - **An arrow that leads you there:** which way, how far, and a picture and the name of who to look for. With Shortest Path Forever it follows the way on foot, around mountains, water and walls. Next to it is the item a quest needs, one click to use it. A small button on your step opens its quest.
-- **What a quest really needs:** a key or another item you need on the way comes first, with who has it. A disguise or another condition is said before you walk up to somebody, and a dungeon by name, with the arrow to its entrance.
+- **What a quest really needs:** a key or another item you need on the way comes first, with who has it. Once you carry it, the arrow goes on to where you use it. A disguise or another condition is said before you walk up to somebody, and a dungeon by name, with the arrow to its entrance.
 - **Dungeons in as few runs as possible:** one quest is no reason to go in. Compass first leads you to the other quests for that dungeon, then there is one step for all of them. You can always go sooner.
+- **Only what you can do now:** a quest that needs another one, a level or an item waits until you have it. So do new quests while your quest log is full, and the panel says how many.
 - **Mob drops along the way:** when a mob can drop something you need, you see it while it is around and kill it as you pass. Only what is left at the end of the zone becomes a step of its own.
 - **Your steps on screen:** how far the zone is, and every step in order to scroll through. The order stays as shown unless another way is shorter, and where your quests get handed in later is already in it, in grey. Each has its own color and sign for what to do (turn in, kill a rare, buy, explore) and the icons of what you get.
 - **Looks in your bags:** what dropped is no longer a step, and Compass reminds you to equip it or sell it to a vendor for its look. At a vendor one button does that, after you have seen the list.

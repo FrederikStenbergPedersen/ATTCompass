@@ -639,16 +639,28 @@ local function Before(quest)
 	-- (ATT can have only some of them: Nathanos wants three quests done before The Corpulent One, and it names one)
 	local all = Q.BeforeAll(quest.questID, one, many)
 	if all then return nil, all, nil end
+	-- (or only the ones that lead to it, which you can do without: Egg Freezing takes Return to Tinkee first, and ATT just has
+	-- the one that sends you back to Tinkee)
+	for _, id in IDs(one, many) do
+		local source = FindQuest(id)
+		if not (source and source.isBreadcrumb) then return one, many, need end
+	end
+	local list, enough = Q.Before(quest.questID)
+	for _, id in ipairs(list or {}) do
+		local source = FindQuest(id)
+		if source and not source.isBreadcrumb then return nil, list, enough end
+	end
 	return one, many, need
 end
 -- Quests which still have to be done before this one is offered
 function E.Missing(quest)
-	local missing, count, done = {}, 0, 0
+	local missing, count, done, foreign = {}, 0, 0, 0
 	local one, many, need = Before(quest)
 	for _, id in IDs(one, many) do
 		count = count + 1
 		if Done(id) then done = done + 1 else
 			local source = FindQuest(id)
+			if source and not ns.att.CurrentCharacterFilters(source) then foreign = foreign + 1 end
 			-- breadcrumbs are optional, and one this character can never take isn't in the way
 			if source and not source.isBreadcrumb and not source.locked and not source.altcollected
 				and ns.att.CurrentCharacterFilters(source) and not E.Now.Past(source) then
@@ -657,6 +669,8 @@ function E.Missing(quest)
 		end
 	end
 	-- ("any 10 of these": then only what you really did counts, not what isn't in the way)
+	-- ("one of these two", and one of them is for the other side: then it is the other one)
+	if need == 1 and #missing > 0 then count = count - foreign end
 	if (need and need > 1 and need < count and done or count - #missing) >= (need or count) then return {} end
 	return missing
 end
@@ -1205,6 +1219,13 @@ function E.Now.Closed(quest)
 	if links.to and OnQuest(links.to) then return "It only leads to a quest you already have." end
 	for _, id in ipairs(links.others) do if OnQuest(id) then return "You have another version of this quest." end end
 end
+-- Some quests are only there for another one: digging at a grave, a candle from a crate, an antidote. ATT keeps them inside
+-- the quest they are for, and nobody offers them without it
+function E.Now.PartOf(quest)
+	local own = FindQuest(quest.questID)
+	local whole = own and own.repeatable and (own.sourceParent or own.parent)
+	return whole and whole.key == "questID" and whole.questID ~= quest.questID and whole or nil
+end
 -- The same for one you did: this character can never take it any more. (the game marks many of these done by itself, not all)
 function E.Now.Past(quest)
 	if Done(quest.questID) then return nil end
@@ -1223,6 +1244,8 @@ function E.Now.Past(quest)
 		if why then return why end
 	end
 	for _, id in ipairs(links.others) do if Done(id) then return "You already did another version of this quest." end end
+	local whole = E.Now.PartOf(quest)
+	if whole and not whole.repeatable and not OnQuest(quest.questID) and Done(whole.questID) then return "It only helps with \"" .. E.Name(whole) .. "\", which you already did." end
 end
 -- Some quests ask for something an earlier quest gave you. Without it nobody offers them. { item, quest that gave it }
 E.Now.gave, E.Now.lacking = {}, {}
@@ -2465,8 +2488,9 @@ do
 		if kind ~= "i" and db and zones then
 			pcall(function()
 				for area in pairs(List((kind == "n" and db.QueryNPCSingle or db.QueryObjectSingle)(id, "spawns"))) do
-					local name = not found and ns.Text(zones:GetLocalizedDungeonName(area))
-					if name then
+					-- (some are in there twice: then the one that is known by its number)
+					local name = not (found and found.id) and ns.Text(zones:GetLocalizedDungeonName(area))
+					if name and (not found or NumberOf(area)) then
 						found = { name = name, id = NumberOf(area) }
 						for _, spot in ipairs(List(zones:GetDungeonLocation(area))) do
 							local map = zones:GetUiMapIdByAreaId(spot[1])
@@ -2708,11 +2732,61 @@ do
 		x, y = ns.Num(x), ns.Num(y)
 		return x and y and { { map, x * 100, y * 100 } } or nil
 	end
+	-- What you need for it is in your bags: then not to whoever has more of it, but to what you need it for. ATT keeps both
+	-- under the same objective. (nothing else to go to: you make something of it, and may need more)
+	local function Onward(thing, quest)
+		if not thing.whoID or thing.whoKind ~= "n" and thing.whoKind ~= "o" then return end
+		local carried, from = {}, {}
+		for _, item in pairs(List(Q.Row(quest.questID).side)) do
+			if type(item) == "number" and Q.Held(item) > 0 then
+				carried[item] = true
+				for _, source in ipairs(Sources(item)) do from[source[1] .. source[2]] = true end
+			end
+		end
+		if not next(carried) then return end
+		local ok, objectives = pcall(C_QuestLog.GetQuestObjectives, quest.questID)
+		local goals = {}
+		for _, child in ipairs(quest.g or {}) do
+			local objective = child.key == "objectiveID" and ok and type(objectives) == "table" and objectives[child.objectiveID]
+			if child.key == "objectiveID" and not (objective and objective.finished) then
+				local uses = false
+				for _, one in ipairs(child.providers or {}) do uses = uses or one[1] == "i" and carried[one[2]] end
+				if uses then for _, npc in IDs(child.cr, child.crs) do from["n" .. npc] = true end end
+				for _, one in ipairs(child.providers or {}) do
+					if (one[1] == "n" or one[1] == "o") and one[2] > 0 then goals[#goals + 1] = { one[1], one[2], child.coords } end
+				end
+			end
+		end
+		if not from[thing.whoKind .. thing.whoID] then return end
+		for _, target in ipairs(Targets(quest.questID, { Is = function() return false end })) do
+			if not target.item then goals[#goals + 1] = target end
+		end
+		for _, goal in ipairs(goals) do
+			local place = {}
+			if not from[goal[1] .. goal[2]] then
+				UsePlace(place, goal[1], goal[2])
+				-- (there are forges all over the world: the spot ATT has for this quest says which one is meant)
+				local own, near = CoordPoints(goal[3]), false
+				for _, point in ipairs(own and place.points or {}) do
+					for _, spot in ipairs(own) do near = near or spot[1] == point[1] end
+				end
+				if own and not near then place.points = own end
+			end
+			if place.points then
+				thing.points, thing.who, thing.whoKind, thing.whoID, thing.several = place.points, place.who, goal[1], goal[2], nil
+				thing.around, thing.onward = nil, true
+				return
+			end
+		end
+	end
 	-- A quest from your log: what you need on the way comes first
 	local function OnTheWay(thing, quest)
 		if thing.status ~= "active" or thing.helps or thing.failed then return end
 		local side = Q.Side(quest)
-		if not side then return Q.Make(thing, quest) end
+		if not side then
+			Onward(thing, quest)
+			return Q.Make(thing, quest)
+		end
 		thing.side = side
 		if Q.EITHER[quest.questID] then return end
 		for _, want in ipairs(side) do
@@ -2773,8 +2847,13 @@ do
 		return (gold and gold .. " gold" or "") .. (gold and silver and " " or "") .. (silver and silver .. " silver" or ""), (gold or 0) * 10000 + (silver or 0) * 100
 	end
 
-	-- Only offered while you are on another one, by ATT's notes: { quest = { any of these } }
-	Q.DURING = { [619] = { 618 }, [779] = { 793, 717 }, [795] = { 793, 717 }, [1191] = { 1190 }, [5421] = { 5386 } }
+	-- Only offered while you are on another one, by ATT's notes or looked up: { quest = { any of these } }
+	Q.DURING = {
+		[619] = { 618 }, [779] = { 793, 717 }, [795] = { 793, 717 }, [1191] = { 1190 }, [5421] = { 5386 },
+		[339] = { 338 }, [340] = { 338 }, [341] = { 338 }, [342] = { 338 }, -- the chapters of The Green Hills of Stranglethorn
+		[2842] = { 2841 }, -- Chief Engineer Scooty: taken first, it costs you Rig Wars
+		[1462] = { 1520 }, [1463] = { 1517 }, -- another Earth Sapta, for when you lost it
+	}
 	-- Only on some days: { from month, day, to month, day }
 	Q.DAYS = { [8860] = { 1231, 1231, "on 31 December" }, [8861] = { 1231, 1231, "on 31 December" }, [8827] = { 1225, 1299, "from 25 December" }, [8828] = { 1225, 1299, "from 25 December" } }
 	-- Skills only ATT's notes have: { skill, level }
@@ -2789,6 +2868,9 @@ do
 			for _, other in ipairs(with) do on = on or OnQuest(other) end
 			local first = FindQuest(with[1])
 			if not on then return "closed", "Only while you are on \"" .. (first and E.Name(first) or "another quest") .. "\"." end
+		else
+			local whole = E.Now.PartOf(quest)
+			if whole and not OnQuest(whole.questID) then return "closed", "It is part of \"" .. E.Name(whole) .. "\". Take that one first." end
 		end
 		local days = Q.DAYS[id]
 		if days then
@@ -4030,6 +4112,10 @@ do
 		if E.Goal() == "account" and E.Shared(thing) then return false end
 		return not LeftOut(thing, place)
 	end
+	-- Whether a step for it can be done now. What can't holds nothing up, also a quest there is no room for in your quest log
+	function Dun.Open(step)
+		return E.STATUS[step.status].doable and step.points and not (E.Now.TakesPlace(step) and E.Now.LogFull())
+	end
 	-- Whether something in one dungeon needs another one first
 	function Dun.Needs(id, other)
 		local root = ns.att.SearchForObject("instanceID", id, "key")
@@ -4070,7 +4156,7 @@ do
 							local fine, step = true, thing
 							if stage.steps[1] then fine, step = pcall(E.Describe, stage.steps[1]) end
 							-- (a step nobody can take now holds nothing up)
-							if fine and E.STATUS[step.status].doable and step.points and (OnQuest(step.o.questID) or Counts(step.o, step, place)) then
+							if fine and Dun.Open(step) and (OnQuest(step.o.questID) or Counts(step.o, step, place)) then
 								goal.step = step
 								plan.first[#plan.first + 1] = goal
 							end
@@ -4090,7 +4176,7 @@ do
 				if Done(id) then plan.lost = true
 				elseif stage and (stage.stage == "ready" or stage.stage == "prep") then
 					local fine, step = pcall(E.Describe, stage.steps[1] or quest)
-					if fine and E.STATUS[step.status].doable and step.points and (OnQuest(step.o.questID) or Counts(step.o, step, place)) then
+					if fine and Dun.Open(step) and (OnQuest(step.o.questID) or Counts(step.o, step, place)) then
 						table.insert(plan.first, 1, { quest = quest, step = step, key = key.item })
 					end
 				end
@@ -4107,7 +4193,7 @@ do
 			end
 			local fine, step = false, nil
 			if hold then fine, step = pcall(E.Describe, hold) end
-			if fine and E.STATUS[step.status].doable and step.points and (OnQuest(step.o.questID) or Counts(step.o, step, place)) then
+			if fine and Dun.Open(step) and (OnQuest(step.o.questID) or Counts(step.o, step, place)) then
 				goal.step = step
 				plan.first[#plan.first + 1] = goal
 			else plan.later[#plan.later + 1] = goal end
@@ -4276,7 +4362,8 @@ function E.Stops(report, from)
 		-- (what is already in the quest log stays a step)
 		thing.leave = again and not thing.needed and thing.status ~= "active" and thing.status ~= "turnin" and not thing.helps or nil
 	end
-	report.leftOut, report.handIns = {}, {}
+	report.leftOut, report.handIns, report.full = {}, {}, 0
+	local full = E.Now.LogFull()
 	for _, thing in ipairs(report.things) do
 		-- (what to buy for them: see Auction.lua)
 		if (thing.bring and thing.points and (thing.status == "item" or thing.status == "ready" or thing.status == "blocked") or thing.wants and thing.status == "active") and not thing.leave and ns.db.kinds[thing.kind] ~= false and not E.Hidden(thing) and not LeftOut(thing, report.place) then
@@ -4289,6 +4376,7 @@ function E.Stops(report, from)
 		usable = usable and not ns.Auction.Away(thing) and not thing.waits
 		local out = usable and LeftOut(thing, report.place)
 		if out then report.leftOut[out] = (report.leftOut[out] or 0) + 1
+		elseif usable and full and E.Now.TakesPlace(thing) then report.full = report.full + 1
 		elseif usable then
 			local key = thing.whoKey
 			if not key then
@@ -5191,6 +5279,18 @@ function E.Route(report, stops, from, first)
 	return route
 end
 
+-- Whether the quest log has no room for another one, by the game's own limit
+function E.Now.LogFull()
+	local ok, most = pcall(function() return C_QuestLog.GetMaxNumQuestsCanAccept() end)
+	local read, _, quests = pcall(function() return C_QuestLog.GetNumQuestLogEntries() end)
+	most, quests = ok and ns.Num(most), read and ns.Num(quests)
+	return most and quests and most > 0 and quests >= most or false
+end
+-- Whether a step takes up a place in the quest log
+function E.Now.TakesPlace(thing)
+	local quest = thing.viaQuest or thing.o.key == "questID" and thing.o
+	return quest and thing.status == "ready" and not OnQuest(quest.questID) and not (thing.fetch or thing.bring or thing.visit or thing.run) or false
+end
 -- The quest log in short: which quests and what is finished, and how far each objective is
 function E.QuestLog()
 	local quests, counts = {}, {}

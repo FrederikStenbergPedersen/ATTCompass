@@ -1033,6 +1033,7 @@ function W.Refresh(keepPlace)
 			if away > 0 then sub = sub .. " " .. away .. " more elsewhere." end
 			if skipped > 0 then sub = sub .. " " .. skipped .. " skipped." end
 			if off > 0 then sub = sub .. " " .. off .. " more switched off under \"Show\"." end
+			if (report.full or 0) > 0 then sub = sub .. " Your quest log is full: hand in or abandon a quest to take " .. report.full .. " more." end
 		elseif W.member then
 			entries = TeamEntries(report)
 			title, sub = "Not for your characters in " .. name, "Nobody did these yet, and none of your characters can."

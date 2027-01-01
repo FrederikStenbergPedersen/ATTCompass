@@ -475,16 +475,23 @@ local function PaintSteps()
 	list.there:SetShown(also > 0)
 	list.there:SetPoint("BOTTOMLEFT", 0, (list.out:IsShown() and OUT or 0) + (#bags > 0 and OUT or 0))
 	list.there.text:SetText("You're in " .. E.here.place.name .. ": " .. (also == 1 and "1 step here" or also .. " steps here"))
-	-- dungeons that wait until everything else for them is there
+	-- quests that wait for room in the quest log
 	local report = Report()
+	local full = not ns.db.listFolded and report and report.full or 0
+	local low = (list.out:IsShown() and OUT or 0) + (#bags > 0 and OUT or 0) + (also > 0 and OUT or 0)
+	list.full:SetShown(full > 0)
+	list.full:SetPoint("BOTTOMLEFT", 0, low)
+	list.full.text:SetText("Quest log full: " .. (full == 1 and "1 quest waits" or full .. " quests wait") .. " for room")
+	low = low + (full > 0 and OUT or 0)
+	-- dungeons that wait until everything else for them is there
 	local waiting = not ns.db.listFolded and report and report.waiting or {}
 	list.later.plans = waiting
 	list.later:SetShown(#waiting > 0)
-	list.later:SetPoint("BOTTOMLEFT", 0, (list.out:IsShown() and OUT or 0) + (#bags > 0 and OUT or 0) + (also > 0 and OUT or 0))
+	list.later:SetPoint("BOTTOMLEFT", 0, low)
 	local dungeons = {}
 	for index, plan in ipairs(waiting) do dungeons[index] = plan.name end
 	list.later.text:SetText("Later: " .. table.concat(dungeons, ", ") .. (#waiting == 1 and " (" .. E.Dungeons.Count(waiting[1]) .. ")" or ""))
-	list:SetHeight(top + (rows > 0 and rows * ROW + 8 or 0) + (list.out:IsShown() and OUT or 0) + (#bags > 0 and OUT or 0) + (also > 0 and OUT or 0) + (#waiting > 0 and OUT or 0))
+	list:SetHeight(top + (rows > 0 and rows * ROW + 8 or 0) + low + (#waiting > 0 and OUT or 0))
 	local number = at > 0 and tour and at or nil
 	if rows == 0 then list.at = nil return number end
 	list.steps:SetPoint("TOPLEFT", 4, -top - 2)
@@ -1356,6 +1363,22 @@ function A.MakeList()
 	end)
 	list.later:Hide()
 	-- and the zone you are in, while your steps are of another one
+	list.full = CreateFrame("Button", nil, list)
+	list.full:SetSize(WIDE, OUT)
+	list.full.text = T.Text(list.full, "GameFontHighlightSmall", C.text)
+	list.full.text:SetPoint("LEFT", EDGE, 2)
+	list.full.text:SetWidth(WIDE - 2 * EDGE)
+	list.full:RegisterForDrag("LeftButton")
+	list.full:SetScript("OnDragStart", Drag)
+	list.full:SetScript("OnDragStop", Drop)
+	list.full:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_TOPLEFT")
+		GameTooltip:SetText("Your quest log is full")
+		GameTooltip:AddLine("Hand in or abandon a quest. Then the quests you can pick up here are steps again.", 0.62, 0.65, 0.71, true)
+		GameTooltip:Show()
+	end)
+	list.full:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	list.full:Hide()
 	list.there = CreateFrame("Button", nil, list)
 	list.there:SetSize(WIDE, OUT)
 	list.there.text = T.Text(list.there, "GameFontHighlightSmall", C.text)

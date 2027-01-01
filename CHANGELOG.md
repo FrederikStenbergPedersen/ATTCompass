@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.24.0
+
+- Once you carry what a quest needs, the step goes on to where you use it. Before, it stayed with whoever you got it from, for example in Marla's Last Wish: now it is the grave, not Samuel Fipps. This goes for eight quests.
+- Quests that only exist for another quest wait until you are on that one, like digging at Eliza's grave, the candles for Proving Allegiance or the chapters of The Green Hills of Stranglethorn. Once the other quest is done they no longer count as missing.
+- Quests are no longer a step before you can take them in two more cases: when ATT only names an optional quest that leads there (Egg Freezing takes Return to Tinkee first), and when one of two quests comes first and the other one is for the other side. About 30 quests, many of them new in WoW Forever.
+- Chief Engineer Scooty waits for Rig Wars: taken first, it costs you Rig Wars.
+- Rig Wars and The Sparklematic 5200! are part of the Gnomeregan run.
+- When your quest log is full, quests to pick up are no steps until there is room. The panel says how many wait.
+
 ## 0.23.1
 
 - The box for what a mob can drop also appears when you see one: its name plate, as your target or under the mouse. Before, it only went by the places where they are recorded, and many walk or fly around.
