@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.22.2
+
+- To Kill With Purpose: the step stays on Living Rot until you have all 7, instead of stopping at the first one. They rot, so the quest counts as against the clock as soon as you carry one: it goes before everything else and shows the time left. With all 7, the next step is to use the Mortar and Pestle. Other quests whose text says how many of something to collect work the same way.
+- Something you carry for a quest that runs out before you could use it is asked for again.
+- No more steps for quests that are not in WoW Forever yet, as far as Questie knows, like the ones of Emmisary Gormok at Light's Hope Chapel.
+- "PvP" under "Show" now has every quest the game itself calls PvP, also those ATT lists with the normal quests of a zone.
+
 ## 0.22.1
 
 - Quests that take several others first are no longer steps too early: Nathanos Blightcaller only offers "The Corpulent One" after three of his quests, and ATT names just one of them. Compass now also uses the quests Questie knows of there. This goes for 28 quests.
