@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.23.1
+
+- The box for what a mob can drop also appears when you see one: its name plate, as your target or under the mouse. Before, it only went by the places where they are recorded, and many walk or fly around.
+
 ## 0.23.0
 
 - What ordinary mobs can drop (recipes, appearances, pets) is for along the way now. While there is anything else to do in the zone it is never your step: you get a box for it when those mobs are around. What hasn't dropped by then comes at the end, before you leave the zone. Click one to go for it right away. Rares, bosses and mobs there is only one of are steps like before.

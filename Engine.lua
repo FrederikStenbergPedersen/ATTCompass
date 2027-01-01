@@ -3776,6 +3776,7 @@ end
 -- Everywhere in this zone that such mobs are: ATT often has a spot or two
 function E.Now.AllOver(stop, place)
 	local points, had = {}, {}
+	stop.mobs = { [stop.lead.whoID] = true }
 	local function Add(list)
 		for _, point in ipairs(list or {}) do
 			local key = ("%d:%.1f:%.1f"):format(point[1], point[2], point[3])
@@ -3785,13 +3786,40 @@ function E.Now.AllOver(stop, place)
 	Add(stop.points)
 	for _, thing in ipairs(stop.things) do
 		for index, id in IDs(thing.o.cr, thing.o.crs) do
-			if index > 10 then break end
-			Add(SpawnPoints("n", id))
+			stop.mobs[id] = true
+			if index <= 10 then Add(SpawnPoints("n", id)) end
 		end
 	end
 	Add(SpawnPoints("n", stop.lead.whoID))
 	return #points > 0 and points or stop.points
 end
+-- You can see one of them: that says more than where they are supposed to be, because many walk or fly around
+E.Now.met = {} -- { [npc] = when }
+function E.Now.Met(stop)
+	for id in pairs(stop.mobs or {}) do
+		if E.Now.met[id] and GetTime() - E.Now.met[id] < 60 then return true end
+	end
+	return false
+end
+ns.On("READY", function()
+	local eyes = CreateFrame("Frame")
+	for _, event in ipairs({ "NAME_PLATE_UNIT_ADDED", "PLAYER_TARGET_CHANGED", "UPDATE_MOUSEOVER_UNIT" }) do pcall(eyes.RegisterEvent, eyes, event) end
+	eyes:SetScript("OnEvent", function(_, event, unit)
+		unit = event == "NAME_PLATE_UNIT_ADDED" and unit or event == "PLAYER_TARGET_CHANGED" and "target" or "mouseover"
+		local ok, guid = pcall(UnitGUID, unit)
+		guid = ok and ns.Text(guid)
+		local id = guid and guid:sub(1, 8) == "Creature" and tonumber((select(6, strsplit("-", guid))))
+		if not id then return end
+		for _, stop in ipairs(E.stops or {}) do
+			if stop.drop and stop.mobs and stop.mobs[id] then
+				local new = not E.Now.Met(stop)
+				E.Now.met[id] = GetTime()
+				if new then ns.Debounce("met", 0.2, function() ns.Fire("MOVED") end) end
+				return
+			end
+		end
+	end)
+end)
 function E.Hidden(thing) return ns.char.hidden and ns.char.hidden[thing.key] end
 function E.Now.Special(o) return (o.key == "speciesID" or o.speciesID) and "pet" or (o.key == "toyID" or o.toyID) and "toy" or "mount" end
 -- What you can leave out of the steps as a whole. It still counts, and stays in the lists of the window.
@@ -6153,6 +6181,7 @@ function E.Nearby()
 	for _, stop in ipairs(E.stops or {}) do
 		if only and not only[stop.key] and stop.distance and stop.distance <= SAME_PLACE then stop = errand.Grab(stop) end
 		local distance = stop and stop.distance
+		if distance and stop.drop and E.Now.Met(stop) then distance = math.min(distance, NEARBY) end
 		if distance and distance <= SAME_PLACE and (not Skipped(stop) or stop.lead.status == "active") and not E.IsTarget(stop) then
 			if found[stop.key] then
 				if distance <= STILL_NEARBY or AtYourStep(stop) then
