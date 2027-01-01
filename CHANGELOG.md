@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.22.1
+
+- Quests that take several others first are no longer steps too early: Nathanos Blightcaller only offers "The Corpulent One" after three of his quests, and ATT names just one of them. Compass now also uses the quests Questie knows of there. This goes for 28 quests.
+
 ## 0.22.0
 
 - Dungeons are one prepared run now, instead of a step for every quest:

@@ -292,13 +292,33 @@ function Q.Before(questID)
 			for _, id in pairs(ok and type(ids) == "table" and ids or {}) do if type(id) == "number" and id > 0 and id ~= questID then list[#list + 1] = id end end
 			if #list > 0 then
 				-- (all of a group, any one of the others)
-				known = { list = list, need = field == "preQuestGroup" and #list or 1 }
+				known = { list = list, need = field == "preQuestGroup" and #list or 1, group = field == "preQuestGroup" }
 				break
 			end
 		end
 		beforeCache[questID] = known
 	end
-	if known then return known.list, known.need end
+	if known then return known.list, known.need, known.group end
+end
+-- All that has to come first, when Questie knows of more than ATT does. Only where it takes every one of them: of several
+-- where any one will do, you may have done another
+Q.all = {}
+function Q.BeforeAll(questID, one, many)
+	local known = Q.all[questID]
+	if known == nil then
+		local list, need, group = Q.Before(questID)
+		if not list and not QuestieModule("QuestieDB") then return nil end
+		known = false
+		if list and group then
+			local all, had = {}, {}
+			for _, id in ns.att.EachID(one, many) do all[#all + 1], had[id] = id, true end
+			local count = #all
+			for _, id in ipairs(list) do if not had[id] then all[#all + 1], had[id] = id, true end end
+			if #all > count then known = all end
+		end
+		Q.all[questID] = known
+	end
+	return known or nil
 end
 -- Which quest one only leads to, and which ones it is another version of. ATT has some of these, Questie others
 Q.LEADS = { [91734] = 3517, [91735] = 3517, [91737] = 3517 } -- (known by neither: Remote Contact, to Stealing Knowledge)
@@ -611,7 +631,11 @@ end
 -- What comes before a quest, and how many of those it takes (nil: all)
 local function Before(quest)
 	local one, many, need = quest.sourceQuest, quest.sourceQuests, quest.sqreq
-	if not one and not many and quest.questID then many, need = Q.Before(quest.questID) end
+	if not quest.questID or need then return one, many, need end
+	if not one and not many then many, need = Q.Before(quest.questID) return nil, many, need end
+	-- (ATT can have only some of them: Nathanos wants three quests done before The Corpulent One, and it names one)
+	local all = Q.BeforeAll(quest.questID, one, many)
+	if all then return nil, all, nil end
 	return one, many, need
 end
 -- Quests which still have to be done before this one is offered
