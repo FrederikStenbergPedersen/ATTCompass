@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.23.0
+
+- What ordinary mobs can drop (recipes, appearances, pets) is for along the way now. While there is anything else to do in the zone it is never your step: you get a box for it when those mobs are around. What hasn't dropped by then comes at the end, before you leave the zone. Click one to go for it right away. Rares, bosses and mobs there is only one of are steps like before.
+- Dungeon quests in your log are part of the dungeon's run again. The game marks the entrance for them on the map, and that made Compass treat each one as a step of its own (The Active Agent, in Stratholme).
+
 ## 0.22.2
 
 - To Kill With Purpose: the step stays on Living Rot until you have all 7, instead of stopping at the first one. They rot, so the quest counts as against the clock as soon as you carry one: it goes before everything else and shows the time left. With all 7, the next step is to use the Mortar and Pestle. Other quests whose text says how many of something to collect work the same way.

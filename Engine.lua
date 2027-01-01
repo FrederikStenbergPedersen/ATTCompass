@@ -2088,7 +2088,7 @@ PlaceQuest = function(thing, quest, depth, open)
 			thing.whoKind, thing.whoID = place.whoKind, place.whoID
 			return
 		end
-		thing.points = GamePoints(id)
+		thing.points = not thing.unmarked and GamePoints(id) or nil
 		local gone = Q.DoneTargets(quest, finished, ok and objectives)
 		local points, kind, target = Q.Objective(id, gone)
 		thing.points = thing.points or points
@@ -2097,6 +2097,16 @@ PlaceQuest = function(thing, quest, depth, open)
 			thing.who = kind == "n" and E.NPCName(target) or kind == "o" and E.ObjectName(target) or nil
 		end
 		thing.note = "Follow your quest log for the exact objectives."
+		-- (for what is inside a dungeon the game marks the entrance: that makes it no less a quest of the dungeon)
+		if thing.points and not points then
+			local other = { unmarked = true }
+			PlaceQuest(other, quest, depth)
+			if other.dungeon and other.status == "active" then
+				other.unmarked, other.points = nil, other.points or thing.points
+				for key, value in pairs(other) do thing[key] = value end
+				return
+			end
+		end
 		if not thing.points then
 			local loot, parts = Q.Loot(quest, finished)
 			if loot then
@@ -3719,6 +3729,7 @@ local function OnGround(ground, world) return ground[math.floor(world[2] / CELL)
 
 -- Lower is better, in "yards worth walking"
 local EFFORT = { quest = 0, explore = 0, flight = -150, special = 250, recipe = 350, look = 450, other = 350 }
+E.Now.LATER = 50000 -- what mobs drop, while there is anything else to do in the zone
 local HELD = 700 -- something for on the side, while there is more to do near it
 local AGAINST_CLOCK = 10000000 -- a quest with a timer goes before everything else, also in another zone
 local function Score(stop)
@@ -3734,7 +3745,7 @@ local function Score(stop)
 		elseif thing.rare then effort = effort + 500 end
 		best = math.min(best, effort)
 	end
-	score = score + best + (stop.held and HELD or 0)
+	score = score + best + (stop.held and HELD or 0) + (stop.drop and E.Now.LATER or 0)
 	score = score - math.min(#stop.things - 1, 6) * 90
 	score = score - math.min(stop.unlocks, 6) * 70
 	if stop.timed then score = score - AGAINST_CLOCK + stop.timed end
@@ -3744,6 +3755,42 @@ end
 local OTHER_AREA = 250
 local function Elsewhere(report, stop, here)
 	return here and stop.point and E.AreaOf(report.place, E.World(stop.point)) ~= here and OTHER_AREA or 0
+end
+-- Whether a step is only killing ordinary mobs for what they can drop. That can take one or fifty of them, so it is for along
+-- the way: a box when they are around, and a step of its own once the rest of the zone is done. Not for rares, and not for who
+-- there is only one of: to those you go on purpose.
+function E.Now.IsDrop(stop)
+	if stop.run or stop.shop or not stop.points then return false end
+	for _, thing in ipairs(stop.things) do
+		if thing.verb ~= "Defeat" or thing.status ~= "ready" or thing.kind == "quest" or thing.viaQuest or thing.rare or thing.instance then return false end
+	end
+	local id = stop.lead.whoKind == "n" and stop.lead.whoID
+	if not id then return false end
+	local db = QuestieModule("QuestieDB")
+	local ok, rank = pcall(function() return db.QueryNPCSingle(id, "rank") end)
+	rank = ok and ns.Num(rank) or 0
+	-- (2 to 4: a rare elite, a boss, a rare)
+	if rank >= 2 then return false end
+	return #stop.points > 1 or #(SpawnPoints("n", id) or {}) > 1
+end
+-- Everywhere in this zone that such mobs are: ATT often has a spot or two
+function E.Now.AllOver(stop, place)
+	local points, had = {}, {}
+	local function Add(list)
+		for _, point in ipairs(list or {}) do
+			local key = ("%d:%.1f:%.1f"):format(point[1], point[2], point[3])
+			if not had[key] and PlaceOf(point[1]) == place.id then points[#points + 1], had[key] = point, true end
+		end
+	end
+	Add(stop.points)
+	for _, thing in ipairs(stop.things) do
+		for index, id in IDs(thing.o.cr, thing.o.crs) do
+			if index > 10 then break end
+			Add(SpawnPoints("n", id))
+		end
+	end
+	Add(SpawnPoints("n", stop.lead.whoID))
+	return #points > 0 and points or stop.points
 end
 function E.Hidden(thing) return ns.char.hidden and ns.char.hidden[thing.key] end
 function E.Now.Special(o) return (o.key == "speciesID" or o.speciesID) and "pet" or (o.key == "toyID" or o.toyID) and "toy" or "mount" end
@@ -4250,6 +4297,11 @@ function E.Stops(report, from)
 			end
 		end
 	end
+	for _, stop in ipairs(not report.place.instance and stops or {}) do
+		ns.Breathe()
+		stop.drop = E.Now.IsDrop(stop)
+		if stop.drop then stop.points = E.Now.AllOver(stop, report.place) end
+	end
 	local here = not report.place.instance and E.AreaOf(report.place, from)
 	for index, stop in ipairs(stops) do
 		ns.Breathe()
@@ -4274,7 +4326,7 @@ function E.Stops(report, from)
 		ns.Breathe()
 		local ground = Ground(stop.points)
 		for _, other in ipairs(stops) do
-			local world = not other.side and not other.away and not other.lead.around and not ns.session.skipped[other.key] and other.point and E.World(other.point)
+			local world = not other.side and not other.drop and not other.away and not other.lead.around and not ns.session.skipped[other.key] and other.point and E.World(other.point)
 			if world and OnGround(ground, world) then stop.held = true break end
 		end
 	end
@@ -5743,12 +5795,13 @@ function errand.Widen(from, zone)
 	return { from[1], from[2], from[3], zone = zone }
 end
 -- What waits outside the zone while there is still something to do in it: in the order it will be done, as far as it is known
-errand.ranks = {}
-function errand.Trip(report, stops, from, here)
+errand.ranks, errand.drops = {}, {}
+function errand.Trip(report, stops, from, here, which)
+	which = which or "ranks"
 	if #stops == 0 then return stops end
 	local route, had, now = {}, {}, {}
 	local ranks, on, more = planRank, walked, detour
-	planRank, walked, detour = errand.ranks, nil, 1
+	planRank, walked, detour = errand[which], nil, 1
 	local start = errand.Widen(from, here)
 	local seq = BestWalk(PlanNodes(report, stops, start), start)
 	Q.wide, planRank, walked, detour = nil, ranks, on, more
@@ -5758,7 +5811,7 @@ function errand.Trip(report, stops, from, here)
 			route[#route + 1], had[node.stop], node.stop.routed = node.stop, true, true
 		end
 	end
-	errand.ranks = now
+	errand[which] = now
 	for _, stop in ipairs(stops) do
 		if not had[stop] then
 			stop.routed = nil
@@ -5793,12 +5846,18 @@ local function Ordered(report, stops, from, here)
 	end
 	local route
 	if own then
-		local mine, others = {}, {}
-		for _, stop in ipairs(stops) do table.insert(stop.away and not stop.timed and others or mine, stop) end
+		local mine, others, drops, main = {}, {}, {}, false
+		for _, stop in ipairs(stops) do main = main or not stop.drop and not stop.away and stop.point and stop.distance and not Skipped(stop) end
+		for _, stop in ipairs(stops) do table.insert(stop.away and not stop.timed and others or main and stop.drop and drops or mine, stop) end
 		route = E.Route(report, mine, from, target)
 		-- (from where the route through the zone itself ends)
 		local last = from
 		for _, stop in ipairs(route) do if stop.routed and stop.point and not Skipped(stop) then last = E.World(stop.point) or last end end
+		-- what mobs drop: you meet many of them on the way, and what didn't drop by then comes before you leave the zone
+		for _, stop in ipairs(errand.Trip(report, drops, last, here, "drops")) do
+			route[#route + 1] = stop
+			if stop.routed and stop.point and not Skipped(stop) then last = E.World(stop.point) or last end
+		end
 		for _, stop in ipairs(errand.Trip(report, others, last, here)) do route[#route + 1] = stop end
 	else
 		route = E.Route(report, stops, errand.Widen(from, here), target)
@@ -6125,7 +6184,7 @@ function E.Nearby()
 	-- (when not all of it fits, what is close goes before what only stayed)
 	local full = #near > FITS
 	local function Rank(stop)
-		return (full and stop.distance > STILL_NEARBY and 10 or 0) + (stop.side and 0 or stop.lead.status == "turnin" and 1 or stop.lead.status == "active" and 2 or 3)
+		return (full and stop.distance > STILL_NEARBY and 10 or 0) + (stop.side and 0 or stop.drop and 4 or stop.lead.status == "turnin" and 1 or stop.lead.status == "active" and 2 or 3)
 	end
 	table.sort(near, function(a, b)
 		local left, right = Rank(a), Rank(b)
